@@ -1,5 +1,11 @@
+from io import BytesIO
+from tempfile import TemporaryDirectory
+
 from django.contrib.auth.models import User
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
+from django.test import override_settings
+from PIL import Image
 from unittest.mock import patch
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -187,14 +193,33 @@ class ProductAPITest(APITestCase):
     def test_create_product(self):
         self.client.force_authenticate(user=self.user)
 
+        image_buffer = BytesIO()
+        Image.new("RGB", (1, 1), color="blue").save(image_buffer, format="PNG")
+
         data = {
             "name": "Phone",
-            "price": 500
+            "description": "A test phone",
+            "price": "500",
+            "category": self.category.id,
+            "images": [
+                SimpleUploadedFile(
+                    "phone.png",
+                    image_buffer.getvalue(),
+                    content_type="image/png",
+                )
+            ],
         }
 
-        response = self.client.post(self.products_url, data)
+        with TemporaryDirectory() as media_root:
+            with override_settings(MEDIA_ROOT=media_root):
+                response = self.client.post(
+                    self.products_url,
+                    data,
+                    format="multipart",
+                )
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(Product.objects.count(), 3)
+        self.assertEqual(len(response.data["images"]), 1)
 
     # -------------------------
     # CREATE PRODUCT (NO BUSINESS)
@@ -311,12 +336,6 @@ class ProductAPITest(APITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, self.private_product.name)
 
-        """
-        self.assertNotIn(
-    self.private_product.id,
-    [p["id"] for p in response.data["results"]]
-)
-"""
 
 class ReportDuplicateAPITest(APITestCase):
 
