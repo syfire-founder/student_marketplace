@@ -11,6 +11,7 @@ from .models import (
     ConversationPair,
     Product,
     School,
+    Report,
 )
 from django.db.models import ProtectedError
 from .models import UserProfile
@@ -317,13 +318,210 @@ class ProductAPITest(APITestCase):
 )
 """
 
+class ReportDuplicateAPITest(APITestCase):
 
+    def setUp(self):
+        self.reporter = User.objects.create_user(
+            username="reporter",
+            password="password123",
+        )
 
-        """
-        self.client.login(username="other", password="password123")
+        self.other_reporter = User.objects.create_user(
+            username="other_reporter",
+            password="password123",
+        )
 
-        response = self.client.get("/products/")
-        self.assertNotContains(response, self.private_product.name)
-        """
+        self.category = Category.objects.create(
+            name="Report Test Category",
+        )
 
+        self.school = School.objects.create(
+            name="Report Test University",
+        )
 
+        self.business = BusinessProfile.objects.create(
+            user=User.objects.create_user(
+                username="report_business_owner",
+                password="password123",
+            ),
+            name="Report Test Business",
+            category=self.category,
+            school=self.school,
+        )
+
+        self.product = Product.objects.create(
+            name="Report Test Product",
+            price=1000,
+            business=self.business,
+        )
+
+        self.reports_url = "/api/reports/"
+
+    def submit_product_report(self, user):
+        self.client.force_authenticate(user=user)
+
+        return self.client.post(
+            self.reports_url,
+            {
+                "report_type": Report.PRODUCT,
+                "product": self.product.id,
+                "reason": "This product appears to be misleading.",
+            },
+            format="json",
+        )
+
+    def submit_business_report(self, user):
+        self.client.force_authenticate(user=user)
+
+        return self.client.post(
+            self.reports_url,
+            {
+                "report_type": Report.BUSINESS,
+                "business": self.business.id,
+                "reason": "This business appears to be fraudulent.",
+            },
+            format="json",
+        )
+
+    def test_user_cannot_submit_duplicate_pending_product_report(self):
+        first_response = self.submit_product_report(self.reporter)
+
+        self.assertEqual(
+            first_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        second_response = self.submit_product_report(self.reporter)
+
+        self.assertEqual(
+            second_response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.assertEqual(
+            Report.objects.filter(
+                reporter=self.reporter,
+                product=self.product,
+                review_status=Report.PENDING,
+            ).count(),
+            1,
+        )
+
+    def test_user_cannot_submit_duplicate_pending_business_report(self):
+        first_response = self.submit_business_report(self.reporter)
+
+        self.assertEqual(
+            first_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        second_response = self.submit_business_report(self.reporter)
+
+        self.assertEqual(
+            second_response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.assertEqual(
+            Report.objects.filter(
+                reporter=self.reporter,
+                business=self.business,
+                review_status=Report.PENDING,
+            ).count(),
+            1,
+        )
+
+    def test_different_users_can_report_same_product(self):
+        first_response = self.submit_product_report(self.reporter)
+        second_response = self.submit_product_report(self.other_reporter)
+
+        self.assertEqual(
+            first_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        self.assertEqual(
+            second_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        self.assertEqual(
+            Report.objects.filter(
+                product=self.product,
+                review_status=Report.PENDING,
+            ).count(),
+            2,
+        )
+
+    def test_user_can_report_product_again_after_previous_report_is_resolved(self):
+        first_response = self.submit_product_report(self.reporter)
+
+        self.assertEqual(
+            first_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        Report.objects.filter(
+            reporter=self.reporter,
+            product=self.product,
+        ).update(
+            review_status=Report.REVIEWED,
+        )
+
+        second_response = self.submit_product_report(self.reporter)
+
+        self.assertEqual(
+            second_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        self.assertEqual(
+            Report.objects.filter(
+                reporter=self.reporter,
+                product=self.product,
+            ).count(),
+            2,
+        )
+
+        self.assertEqual(
+            Report.objects.filter(
+                reporter=self.reporter,
+                product=self.product,
+                review_status=Report.PENDING,
+            ).count(),
+            1,
+        )
+
+    def test_database_rejects_duplicate_pending_product_report(self):
+        Report.objects.create(
+            reporter=self.reporter,
+            report_type=Report.PRODUCT,
+            product=self.product,
+            reason="First report.",
+        )
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Report.objects.create(
+                    reporter=self.reporter,
+                    report_type=Report.PRODUCT,
+                    product=self.product,
+                    reason="Duplicate report.",
+                )
+
+    def test_database_rejects_duplicate_pending_business_report(self):
+        Report.objects.create(
+            reporter=self.reporter,
+            report_type=Report.BUSINESS,
+            business=self.business,
+            reason="First report.",
+        )
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Report.objects.create(
+                    reporter=self.reporter,
+                    report_type=Report.BUSINESS,
+                    business=self.business,
+                    reason="Duplicate report.",
+                )

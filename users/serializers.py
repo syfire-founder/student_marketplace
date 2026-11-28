@@ -32,7 +32,7 @@ class CategorySerializer(serializers.ModelSerializer):
                 )
 
         return value
-    
+
 class BusinessProfileSerializer(serializers.ModelSerializer):
     products = serializers.SerializerMethodField()
     is_owner = serializers.SerializerMethodField()
@@ -164,8 +164,8 @@ class BusinessProfileSerializer(serializers.ModelSerializer):
             many=True,
             context=self.context,
         ).data
-    
-    
+
+
 
 
 class UserRegisterSerializer(serializers.ModelSerializer):
@@ -234,7 +234,7 @@ class ListingImageSerializer(serializers.ModelSerializer):
             )
 
         return value
-    
+
 
 
 class ProductSerializer(serializers.ModelSerializer):
@@ -329,8 +329,8 @@ class ProductSerializer(serializers.ModelSerializer):
             and request.user.is_authenticated
             and obj.business.user_id == request.user.id
         )
-            
-        
+
+
 
 class SchoolSerializer(serializers.ModelSerializer):
     class Meta:
@@ -676,7 +676,7 @@ class MessageSerializer(serializers.ModelSerializer):
 
 
 
-        
+
 class BusinessFollowSerializer(serializers.ModelSerializer):
     user = serializers.StringRelatedField(read_only=True)
 
@@ -919,6 +919,29 @@ class ReportSerializer(serializers.ModelSerializer):
                 {"reason": "Explain why you are reporting this."}
             )
 
+        # Prevent the same user from having multiple pending
+        # reports for the same product or business.
+        request = self.context.get("request")
+        if (
+            self.instance is None
+            and request is not None
+            and request.user.is_authenticated
+        ):
+            existing_reports = Report.objects.filter(
+                reporter=request.user,
+                review_status=Report.PENDING,
+            )
+            if report_type == Report.PRODUCT:
+                if existing_reports.filter(product=product).exists():
+                    raise serializers.ValidationError({
+                        "product": "You already have a pending report for this product."
+                    })
+            elif report_type == Report.BUSINESS:
+                if existing_reports.filter(business=business).exists():
+                    raise serializers.ValidationError({
+                        "business": "You already have a pending report for this business."
+                    })
+
         return attrs
 
- 
+

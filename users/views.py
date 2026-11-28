@@ -78,7 +78,7 @@ from .serializers import NotificationSerializer, SearchSerializer, HomeFeedSeria
 from .pagination import MarketplacePagination
 from .models import Report
 from .serializers import ReportSerializer
-from django.db import transaction, IntegrityError
+from django.db import transaction, IntegrityError, connection
 from django.http import FileResponse
 import mimetypes
 
@@ -1771,26 +1771,64 @@ class ReportViewSet(viewsets.ModelViewSet):
         return [IsAdminUser()]
 
     def perform_create(self, serializer):
-        with transaction.atomic():
-            report = serializer.save(reporter=self.request.user)
-            admin_sender = User.objects.filter(
-                is_staff=True
-            ).exclude(
-                id=self.request.user.id
-            ).order_by("id").first()
-            if admin_sender is not None:
-                reported_item = (
-                    f'listing “{report.product.name}”'
-                    if report.product_id
-                    else f'business “{report.business.name}”'
-                )
-                _send_inbox_message(
-                    admin_sender,
-                    self.request.user,
-                    f"Thank you for reporting {reported_item}. The BluuBase "
-                    "team has received your report and will investigate it.",
-                )
+        try:
+            with transaction.atomic():
+                report = serializer.save(reporter=self.request.user)
 
+                admin_sender = User.objects.filter(
+                    is_staff=True
+                ).exclude(
+                    id=self.request.user.id
+                ).order_by("id").first()
+
+                if admin_sender is not None:
+                    reported_item = (
+                        f'listing “{report.product.name}”'
+                        if report.product_id
+                        else f'business “{report.business.name}”'
+                    )
+
+                    _send_inbox_message(
+                        admin_sender,
+                        self.request.user,
+                        f"Thank you for reporting {reported_item}. The BluuBase "
+                        "team has received your report and will investigate it.",
+                    )
+        except IntegrityError as error:
+            cause = error.__cause__
+            constraint_name = getattr(
+                getattr(cause, "diag", None),
+                "constraint_name",
+                None,
+            )
+
+            duplicate_constraints = {
+                "unique_pending_product_report_per_user",
+                "unique_pending_business_report_per_user",
+            }
+
+            is_duplicate_report = (
+                constraint_name in duplicate_constraints
+            )
+
+            if connection.vendor == "sqlite":
+                is_duplicate_report = is_duplicate_report or str(error) in {
+                    (
+                        "UNIQUE constraint failed: "
+                        "users_report.reporter_id, users_report.product_id"
+                    ),
+                    (
+                        "UNIQUE constraint failed: "
+                        "users_report.reporter_id, users_report.business_id"
+                    ),
+                }
+
+            if is_duplicate_report:
+                raise ValidationError({
+                    "detail": "You already have a pending report for this item."
+                })
+
+            raise
     @action(detail=True, methods=["post"], url_path="review")
     def review(self, request, pk=None):
         report = self.get_object()

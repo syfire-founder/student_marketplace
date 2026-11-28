@@ -2,6 +2,7 @@ from django.db import models
 from django.contrib.auth.models import User
 from django.db.models.signals import post_save
 from django.dispatch import receiver
+from django.db.models import Q
 
 
 class Category(models.Model):
@@ -52,7 +53,7 @@ class BusinessProfile(models.Model):
     logo = models.ImageField(upload_to="business_logos/", blank=True, null=True)
     description = models.TextField(blank=True)
     is_suspended = models.BooleanField(default=False)
-    
+
     category = models.ForeignKey(
         Category,
         on_delete=models.PROTECT
@@ -77,7 +78,7 @@ class BusinessProfile(models.Model):
         if self.campus_location.is_other and self.location_details.strip():
             return f"Other: {self.location_details.strip()}"
         return self.campus_location.name
-    
+
     def __str__(self):
         return self.name
 
@@ -510,7 +511,7 @@ class ConversationPair(models.Model):
         return f"{self.user_low_id} - {self.user_high_id}"
 
 class Notification(models.Model):
-    
+
     FAVORITE = "favorite"
     FOLLOW = "follow"
     REVIEW = "review"
@@ -626,10 +627,30 @@ class Report(models.Model):
         auto_now_add=True
     )
 
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["reporter", "product"],
+                condition=Q(
+                    review_status="pending",
+                    product__isnull=False,
+                ),
+                name="unique_pending_product_report_per_user",
+            ),
+            models.UniqueConstraint(
+                fields=["reporter", "business"],
+                condition=Q(
+                    review_status="pending",
+                    business__isnull=False,
+                ),
+                name="unique_pending_business_report_per_user",
+            ),
+        ]
+
     def __str__(self):
         return f"{self.reporter.username} reported {self.report_type}"
 
 
-    
-    
+
+
 # Create your models here.
