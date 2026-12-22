@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../../../core/api/api_client.dart';
 import '../../../../core/services/token_storage.dart';
+import '../../../../core/widgets/campus_location_selector.dart';
 
 class CreateBusinessScreen extends StatefulWidget {
   const CreateBusinessScreen({super.key});
@@ -23,6 +24,8 @@ class _CreateBusinessScreenState extends State<CreateBusinessScreen> {
   late Future<List<_Category>> _categories;
 
   int? _categoryId;
+  int? _campusLocationId;
+  String _locationDetails = '';
   XFile? _logoImage;
   bool _isSubmitting = false;
 
@@ -40,9 +43,7 @@ class _CreateBusinessScreenState extends State<CreateBusinessScreen> {
   }
 
   Future<List<_Category>> _loadCategories() async {
-    final response = await Dio().get(
-      '${ApiClient.baseUrl}/categories/',
-    );
+    final response = await Dio().get('${ApiClient.baseUrl}/categories/');
 
     final data = response.data;
 
@@ -52,9 +53,7 @@ class _CreateBusinessScreenState extends State<CreateBusinessScreen> {
 
     return items
         .map(
-          (item) => _Category.fromJson(
-            Map<String, dynamic>.from(item as Map),
-          ),
+          (item) => _Category.fromJson(Map<String, dynamic>.from(item as Map)),
         )
         .toList();
   }
@@ -66,9 +65,7 @@ class _CreateBusinessScreenState extends State<CreateBusinessScreen> {
 
     if (_categoryId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Choose a business category.'),
-        ),
+        const SnackBar(content: Text('Choose a business category.')),
       );
       return;
     }
@@ -88,6 +85,9 @@ class _CreateBusinessScreenState extends State<CreateBusinessScreen> {
         'name': _nameController.text.trim(),
         'description': _descriptionController.text.trim(),
         'category': _categoryId,
+        'campus_location': _campusLocationId,
+        if (_locationDetails.trim().isNotEmpty)
+          'location_details': _locationDetails.trim(),
         if (_logoImage != null)
           'logo': await MultipartFile.fromFile(_logoImage!.path),
       });
@@ -95,19 +95,13 @@ class _CreateBusinessScreenState extends State<CreateBusinessScreen> {
       final response = await Dio().post(
         '${ApiClient.baseUrl}/businessprofiles/',
         data: requestData,
-        options: Options(
-          headers: {
-            'Authorization': 'Token $token',
-          },
-        ),
+        options: Options(headers: {'Authorization': 'Token $token'}),
       );
 
       if (!mounted) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Business profile created successfully.'),
-        ),
+        const SnackBar(content: Text('Business profile created successfully.')),
       );
 
       Navigator.of(context).pop(response.data);
@@ -128,17 +122,15 @@ class _CreateBusinessScreenState extends State<CreateBusinessScreen> {
         }
       }
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(message)),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
     } catch (e) {
       if (!mounted) return;
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(e.toString()),
-        ),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(e.toString())));
     } finally {
       if (mounted) {
         setState(() {
@@ -159,16 +151,12 @@ class _CreateBusinessScreenState extends State<CreateBusinessScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Create business'),
-      ),
+      appBar: AppBar(title: const Text('Create business')),
       body: FutureBuilder<List<_Category>>(
         future: _categories,
         builder: (context, snapshot) {
           if (snapshot.connectionState != ConnectionState.done) {
-            return const Center(
-              child: CircularProgressIndicator(),
-            );
+            return const Center(child: CircularProgressIndicator());
           }
 
           if (snapshot.hasError) {
@@ -203,13 +191,22 @@ class _CreateBusinessScreenState extends State<CreateBusinessScreen> {
                                 ? null
                                 : FileImage(File(_logoImage!.path)),
                             child: _logoImage == null
-                                ? const Icon(Icons.storefront_outlined, size: 36)
+                                ? const Icon(
+                                    Icons.storefront_outlined,
+                                    size: 36,
+                                  )
                                 : null,
                           ),
                           TextButton.icon(
                             onPressed: _isSubmitting ? null : _pickLogo,
-                            icon: const Icon(Icons.add_photo_alternate_outlined),
-                            label: Text(_logoImage == null ? 'Add business logo' : 'Change logo'),
+                            icon: const Icon(
+                              Icons.add_photo_alternate_outlined,
+                            ),
+                            label: Text(
+                              _logoImage == null
+                                  ? 'Add business logo'
+                                  : 'Change logo',
+                            ),
                           ),
                         ],
                       ),
@@ -217,12 +214,8 @@ class _CreateBusinessScreenState extends State<CreateBusinessScreen> {
                     const SizedBox(height: 12),
                     Text(
                       'Start selling on BluuBase',
-                      style: Theme.of(context)
-                          .textTheme
-                          .headlineMedium
-                          ?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
+                      style: Theme.of(context).textTheme.headlineMedium
+                          ?.copyWith(fontWeight: FontWeight.bold),
                     ),
 
                     const SizedBox(height: 8),
@@ -285,6 +278,17 @@ class _CreateBusinessScreenState extends State<CreateBusinessScreen> {
 
                     const SizedBox(height: 16),
 
+                    CampusLocationSelector(
+                      locationId: _campusLocationId,
+                      locationDetails: _locationDetails,
+                      onLocationChanged: (value) =>
+                          setState(() => _campusLocationId = value),
+                      onDetailsChanged: (value) =>
+                          setState(() => _locationDetails = value),
+                    ),
+
+                    const SizedBox(height: 16),
+
                     TextFormField(
                       controller: _descriptionController,
                       enabled: !_isSubmitting,
@@ -292,8 +296,7 @@ class _CreateBusinessScreenState extends State<CreateBusinessScreen> {
                       maxLines: 6,
                       decoration: const InputDecoration(
                         labelText: 'Description',
-                        hintText:
-                            'Tell students what your business offers...',
+                        hintText: 'Tell students what your business offers...',
                         border: OutlineInputBorder(),
                         alignLabelWithHint: true,
                       ),
@@ -304,9 +307,7 @@ class _CreateBusinessScreenState extends State<CreateBusinessScreen> {
                     SizedBox(
                       height: 52,
                       child: FilledButton(
-                        onPressed: _isSubmitting
-                            ? null
-                            : _createBusiness,
+                        onPressed: _isSubmitting ? null : _createBusiness,
                         child: _isSubmitting
                             ? const SizedBox(
                                 height: 24,
@@ -328,20 +329,12 @@ class _CreateBusinessScreenState extends State<CreateBusinessScreen> {
 }
 
 class _Category {
-  const _Category({
-    required this.id,
-    required this.name,
-  });
+  const _Category({required this.id, required this.name});
 
   final int id;
   final String name;
 
-  factory _Category.fromJson(
-    Map<String, dynamic> json,
-  ) {
-    return _Category(
-      id: json['id'] as int,
-      name: json['name'] as String,
-    );
+  factory _Category.fromJson(Map<String, dynamic> json) {
+    return _Category(id: json['id'] as int, name: json['name'] as String);
   }
 }

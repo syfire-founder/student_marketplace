@@ -34,20 +34,24 @@ class _EditListingScreenState extends State<EditListingScreen> {
   @override
   void initState() {
     super.initState();
-    _name = TextEditingController(text: widget.listing['name']?.toString() ?? '');
+    _name = TextEditingController(
+      text: widget.listing['name']?.toString() ?? '',
+    );
     _description = TextEditingController(
       text: widget.listing['description']?.toString() ?? '',
     );
-    _price = TextEditingController(text: widget.listing['price']?.toString() ?? '');
+    _price = TextEditingController(
+      text: widget.listing['price']?.toString() ?? '',
+    );
     _isService = widget.listing['listing_type'] == 'service';
     _available = widget.listing['is_available'] != false;
     _private = widget.listing['is_private'] == true;
     final rawImages = widget.listing['images'];
     _existingImages = rawImages is List
         ? rawImages
-            .whereType<Map>()
-            .map((image) => Map<String, dynamic>.from(image))
-            .toList()
+              .whereType<Map>()
+              .map((image) => Map<String, dynamic>.from(image))
+              .toList()
         : [];
   }
 
@@ -64,7 +68,9 @@ class _EditListingScreenState extends State<EditListingScreen> {
     setState(() => _newImages.addAll(picked.take(remaining)));
     if (picked.length > remaining && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Only 5 photos can be added to a listing.')),
+        const SnackBar(
+          content: Text('Only 5 photos can be added to a listing.'),
+        ),
       );
     }
   }
@@ -95,7 +101,9 @@ class _EditListingScreenState extends State<EditListingScreen> {
     setState(() => _saving = true);
     try {
       final token = await const TokenStorage().getToken();
-      if (token == null || token.isEmpty) throw Exception('Please log in again.');
+      if (token == null || token.isEmpty) {
+        throw Exception('Please log in again.');
+      }
       final price = _price.text.trim();
       await Dio().patch(
         '${ApiClient.baseUrl}/products/$id/',
@@ -144,16 +152,18 @@ class _EditListingScreenState extends State<EditListingScreen> {
       final data = error.response?.data;
       final message = data is Map
           ? data['detail']?.toString() ??
-                data.entries.map((entry) => '${entry.key}: ${entry.value}').join('\n')
+                data.entries
+                    .map((entry) => '${entry.key}: ${entry.value}')
+                    .join('\n')
           : 'Could not save listing changes.';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(message)),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error.toString())),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.toString())));
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -205,7 +215,9 @@ class _EditListingScreenState extends State<EditListingScreen> {
               TextFormField(
                 controller: _price,
                 enabled: !_saving,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
                 decoration: const InputDecoration(
                   labelText: 'Price (leave blank for price on request)',
                   prefixText: '₦',
@@ -240,7 +252,9 @@ class _EditListingScreenState extends State<EditListingScreen> {
                   ..._existingImages.map(
                     (image) => _PhotoTile(
                       imageUrl: _imageUrl(image['image']),
-                      onRemove: _saving ? null : () => _removeExistingImage(image),
+                      onRemove: _saving
+                          ? null
+                          : () => _removeExistingImage(image),
                     ),
                   ),
                   ..._newImages.map(
@@ -256,14 +270,18 @@ class _EditListingScreenState extends State<EditListingScreen> {
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Available'),
                 value: _available,
-                onChanged: _saving ? null : (value) => setState(() => _available = value),
+                onChanged: _saving
+                    ? null
+                    : (value) => setState(() => _available = value),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Private listing'),
                 subtitle: const Text('Hide this listing from other students'),
                 value: _private,
-                onChanged: _saving ? null : (value) => setState(() => _private = value),
+                onChanged: _saving
+                    ? null
+                    : (value) => setState(() => _private = value),
               ),
               const SizedBox(height: 16),
               FilledButton(
@@ -302,7 +320,7 @@ class _PhotoTile extends StatelessWidget {
         width: 92,
         height: 92,
         fit: BoxFit.cover,
-        errorWidget: (_, __, ___) => const SizedBox(
+        errorWidget: (_, _, _) => const SizedBox(
           width: 92,
           height: 92,
           child: Icon(Icons.broken_image_outlined),

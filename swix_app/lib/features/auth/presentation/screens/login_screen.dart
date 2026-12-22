@@ -3,8 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../providers/auth_state_provider.dart';
 import 'authenticated_screen.dart';
+import 'admin_reports_screen.dart';
 import 'register_screen.dart';
-import 'admin_login_screen.dart';
+
 import 'account_recovery_screen.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
@@ -39,7 +40,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     final state = ref.read(authControllerProvider);
     if (state.status == AuthStatus.authenticated) {
       Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => const AuthenticatedScreen()),
+        MaterialPageRoute(
+          builder: (_) => state.adminRole != null
+              ? const AdminReportsScreen()
+              : const AuthenticatedScreen(),
+        ),
       );
     } else if (state.status == AuthStatus.error) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -136,25 +141,14 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         onPressed: isLoading
                             ? null
                             : () => Navigator.of(context).push(
-                                  MaterialPageRoute(
-                                    builder: (_) => const AccountRecoveryScreen(),
-                                  ),
+                                MaterialPageRoute(
+                                  builder: (_) => const AccountRecoveryScreen(),
                                 ),
+                              ),
                         child: const Text('Forgot password?'),
                       ),
                     ),
                     const SizedBox(height: 24),
-                    TextButton.icon(
-                      onPressed: isLoading
-                          ? null
-                          : () => Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => const AdminLoginScreen(),
-                              ),
-                            ),
-                      icon: const Icon(Icons.admin_panel_settings_outlined),
-                      label: const Text('Administrator sign in'),
-                    ),
                     const SizedBox(height: 8),
                     TextButton(
                       onPressed: isLoading

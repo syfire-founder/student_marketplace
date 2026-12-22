@@ -70,6 +70,7 @@ class _BusinessReviewsSectionState extends State<BusinessReviewsSection> {
 
   Future<void> _writeReview(List<Map<String, dynamic>> reviews) async {
     final token = await const TokenStorage().getToken();
+    if (!mounted) return;
     if (token == null || token.isEmpty) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

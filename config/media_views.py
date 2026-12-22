@@ -18,6 +18,15 @@ def serve_media(request, file_path):
         if not requested_file.is_relative_to(media_root):
             raise Http404("Media file not found.")
 
+        # Message attachments are private and must only be served through
+        # the participant-authorized message attachment API endpoint.
+        relative_file = requested_file.relative_to(media_root)
+        if (
+            relative_file.parts
+            and relative_file.parts[0].casefold() == "message_attachments"
+        ):
+            raise Http404("Media file not found.")
+
         # Only serve existing files, not directories.
         if not requested_file.is_file():
             raise Http404("Media file not found.")

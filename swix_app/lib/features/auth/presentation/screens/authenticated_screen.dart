@@ -28,6 +28,7 @@ class AuthenticatedScreen extends ConsumerStatefulWidget {
 
 class _AuthenticatedScreenState extends ConsumerState<AuthenticatedScreen> {
   int _tab = 0;
+  int _inboxRefreshVersion = 0;
   bool _hasUnreadNotifications = false;
   bool _hasUnreadMessages = false;
   bool _isCheckingSchool = true;
@@ -77,8 +78,14 @@ class _AuthenticatedScreenState extends ConsumerState<AuthenticatedScreen> {
       if (token == null || token.isEmpty) return;
       final options = Options(headers: {'Authorization': 'Token $token'});
       final responses = await Future.wait([
-        Dio().get('${ApiClient.baseUrl}/notifications/unread-count/', options: options),
-        Dio().get('${ApiClient.baseUrl}/conversations/unread-count/', options: options),
+        Dio().get(
+          '${ApiClient.baseUrl}/notifications/unread-count/',
+          options: options,
+        ),
+        Dio().get(
+          '${ApiClient.baseUrl}/conversations/unread-count/',
+          options: options,
+        ),
       ]);
       final notificationData = responses[0].data;
       final messageData = responses[1].data;
@@ -101,9 +108,7 @@ class _AuthenticatedScreenState extends ConsumerState<AuthenticatedScreen> {
   @override
   Widget build(BuildContext context) {
     if (_isCheckingSchool) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
-      );
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     if (_schoolCheckError != null) {
       return Scaffold(
@@ -141,7 +146,10 @@ class _AuthenticatedScreenState extends ConsumerState<AuthenticatedScreen> {
             hasUnreadNotifications: _hasUnreadNotifications,
             onNotificationsOpened: _refreshUnreadCounts,
           ),
-          _InboxTab(onUnreadMessagesChanged: _refreshUnreadCounts),
+          _InboxTab(
+            onUnreadMessagesChanged: _refreshUnreadCounts,
+            refreshVersion: _inboxRefreshVersion,
+          ),
           _SellTab(),
           _ProfileTab(),
         ],
@@ -151,6 +159,9 @@ class _AuthenticatedScreenState extends ConsumerState<AuthenticatedScreen> {
         onDestinationSelected: (value) {
           setState(() {
             _tab = value;
+            if (value == 1) {
+              _inboxRefreshVersion++;
+            }
           });
           _refreshUnreadCounts();
         },
@@ -188,13 +199,20 @@ class _AuthenticatedScreenState extends ConsumerState<AuthenticatedScreen> {
 }
 
 class _InboxTab extends StatelessWidget {
-  const _InboxTab({required this.onUnreadMessagesChanged});
+  const _InboxTab({
+    required this.onUnreadMessagesChanged,
+    required this.refreshVersion,
+  });
 
   final VoidCallback onUnreadMessagesChanged;
+  final int refreshVersion;
 
   @override
   Widget build(BuildContext context) {
-    return InboxScreen(onUnreadMessagesChanged: onUnreadMessagesChanged);
+    return InboxScreen(
+      onUnreadMessagesChanged: onUnreadMessagesChanged,
+      refreshVersion: refreshVersion,
+    );
   }
 }
 
@@ -206,28 +224,28 @@ class _NotificationDotIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Stack(
-        clipBehavior: Clip.none,
-        children: [
-          Icon(icon),
-          if (showDot)
-            Positioned(
-              top: -1,
-              right: -1,
-              child: Container(
-                width: 9,
-                height: 9,
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.primary,
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: Theme.of(context).colorScheme.surface,
-                    width: 1.5,
-                  ),
-                ),
+    clipBehavior: Clip.none,
+    children: [
+      Icon(icon),
+      if (showDot)
+        Positioned(
+          top: -1,
+          right: -1,
+          child: Container(
+            width: 9,
+            height: 9,
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.primary,
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: Theme.of(context).colorScheme.surface,
+                width: 1.5,
               ),
             ),
-        ],
-      );
+          ),
+        ),
+    ],
+  );
 }
 
 class _HomeTab extends StatefulWidget {
@@ -258,6 +276,7 @@ class _HomeTabState extends State<_HomeTab> {
 
   String _listingType = 'all';
   String _feedMode = 'top';
+  int _searchRequestVersion = 0;
 
   @override
   void initState() {
@@ -303,16 +322,10 @@ class _HomeTabState extends State<_HomeTab> {
 
     final response = await Dio().get(
       '${ApiClient.baseUrl}/feed/',
-      options: Options(
-        headers: {
-          'Authorization': 'Token $token',
-        },
-      ),
+      options: Options(headers: {'Authorization': 'Token $token'}),
     );
 
-    return Map<String, dynamic>.from(
-      response.data as Map,
-    );
+    return Map<String, dynamic>.from(response.data as Map);
   }
 
   Future<void> _refresh() async {
@@ -330,7 +343,10 @@ class _HomeTabState extends State<_HomeTab> {
     final options = Options(headers: {'Authorization': 'Token $token'});
     final responses = await Future.wait([
       Dio().get('${ApiClient.baseUrl}/recently-viewed/', options: options),
-      Dio().get('${ApiClient.baseUrl}/recently-viewed-businesses/', options: options),
+      Dio().get(
+        '${ApiClient.baseUrl}/recently-viewed-businesses/',
+        options: options,
+      ),
     ]);
     return {
       'products': _parseList(responses[0].data),
@@ -339,21 +355,28 @@ class _HomeTabState extends State<_HomeTab> {
   }
 
   void _changeFeedMode(String value) {
-    setState(() => _feedMode = value);
+    final isListingFilter = value == 'product' || value == 'service';
+
+    setState(() {
+      _feedMode = value;
+      _listingType = isListingFilter ? value : 'all';
+    });
+
     if (_isSearching) {
-      if (value == 'product' || value == 'service') {
-        setState(() => _listingType = value);
+      if (isListingFilter) {
         _performSearch();
         return;
       }
+
+      _searchRequestVersion++;
       _searchController.clear();
       setState(() {
         _isSearching = false;
         _searchProducts = [];
         _searchBusinesses = [];
-        _listingType = 'all';
       });
     }
+
     if (value == 'recents') {
       setState(() => _feed = _loadRecentFeed());
     } else {
@@ -362,11 +385,14 @@ class _HomeTabState extends State<_HomeTab> {
   }
 
   Future<void> _performSearch() async {
+    final requestVersion = ++_searchRequestVersion;
     final query = _searchController.text.trim();
+    final listingType = _listingType;
 
-    if (query.isEmpty && _listingType == 'all') {
+    if (query.isEmpty && listingType == 'all') {
       setState(() {
         _isSearching = false;
+        _searchLoading = false;
         _searchError = null;
         _searchProducts = [];
         _searchBusinesses = [];
@@ -383,34 +409,31 @@ class _HomeTabState extends State<_HomeTab> {
     try {
       final token = await _getToken();
 
+      if (!mounted || requestVersion != _searchRequestVersion) {
+        return;
+      }
+
       final queryParameters = <String, dynamic>{};
 
       if (query.isNotEmpty) {
         queryParameters['q'] = query;
       }
 
-      if (_listingType != 'all') {
-        queryParameters['listing_type'] = _listingType;
+      if (listingType != 'all') {
+        queryParameters['listing_type'] = listingType;
       }
 
       final response = await Dio().get(
         '${ApiClient.baseUrl}/search/',
         queryParameters: queryParameters,
-        options: Options(
-          headers: {
-            'Authorization': 'Token $token',
-          },
-        ),
+        options: Options(headers: {'Authorization': 'Token $token'}),
       );
 
-      final data = Map<String, dynamic>.from(
-        response.data as Map,
-      );
-
+      final data = Map<String, dynamic>.from(response.data as Map);
       final products = _parseList(data['products']);
       final businesses = _parseList(data['businesses']);
 
-      if (!mounted) {
+      if (!mounted || requestVersion != _searchRequestVersion) {
         return;
       }
 
@@ -421,7 +444,7 @@ class _HomeTabState extends State<_HomeTab> {
         _searchError = null;
       });
     } on DioException catch (e) {
-      if (!mounted) {
+      if (!mounted || requestVersion != _searchRequestVersion) {
         return;
       }
 
@@ -432,7 +455,7 @@ class _HomeTabState extends State<_HomeTab> {
             'Could not complete the search.';
       });
     } catch (_) {
-      if (!mounted) {
+      if (!mounted || requestVersion != _searchRequestVersion) {
         return;
       }
 
@@ -450,13 +473,12 @@ class _HomeTabState extends State<_HomeTab> {
 
     return value
         .whereType<Map>()
-        .map(
-          (item) => Map<String, dynamic>.from(item),
-        )
+        .map((item) => Map<String, dynamic>.from(item))
         .toList();
   }
 
   void _clearSearch() {
+    _searchRequestVersion++;
     _searchController.clear();
 
     setState(() {
@@ -465,20 +487,10 @@ class _HomeTabState extends State<_HomeTab> {
       _searchError = null;
       _searchProducts = [];
       _searchBusinesses = [];
-      _listingType = 'all';
+      _listingType = (_feedMode == 'product' || _feedMode == 'service')
+          ? _feedMode
+          : 'all';
     });
-  }
-
-  void _changeListingType(String value) {
-    setState(() {
-      _listingType = value;
-    });
-
-    if (_searchController.text.trim().isNotEmpty) {
-      _performSearch();
-    } else if (value != 'all') {
-      _performSearch();
-    }
   }
 
   @override
@@ -490,11 +502,7 @@ class _HomeTabState extends State<_HomeTab> {
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
             child: _buildHeader(),
           ),
-          Expanded(
-            child: _isSearching
-                ? _buildSearchResults()
-                : _buildFeed(),
-          ),
+          Expanded(child: _isSearching ? _buildSearchResults() : _buildFeed()),
         ],
       ),
     );
@@ -508,12 +516,9 @@ class _HomeTabState extends State<_HomeTab> {
             Expanded(
               child: Text(
                 'Discover',
-                style: Theme.of(context)
-                    .textTheme
-                    .headlineMedium
-                    ?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
+                style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
               ),
             ),
             IconButton(
@@ -562,19 +567,17 @@ class _HomeTabState extends State<_HomeTab> {
                 tooltip: 'Clear',
                 onPressed: _clearSearch,
               ),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
-        ),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
       ),
     );
   }
 
   Widget _buildListingTypeFilters() {
     Widget chip(String label, String value) => ChoiceChip(
-          label: Text(label),
-          selected: _feedMode == value,
-          onSelected: (_) => _changeFeedMode(value),
-        );
+      label: Text(label),
+      selected: _feedMode == value,
+      onSelected: (_) => _changeFeedMode(value),
+    );
 
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
@@ -599,9 +602,7 @@ class _HomeTabState extends State<_HomeTab> {
       future: _feed,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
-          return const Center(
-            child: CircularProgressIndicator(),
-          );
+          return const Center(child: CircularProgressIndicator());
         }
 
         if (snapshot.hasError) {
@@ -618,31 +619,41 @@ class _HomeTabState extends State<_HomeTab> {
         final allListings = _parseList(data['all_listings']);
         final recentProducts = _parseList(data['products']);
         final recentBusinesses = _parseList(data['businesses']);
-        final recentItems = <Map<String, dynamic>>[
-          ...recentProducts.map((visit) => {
-                'kind': 'product',
-                'viewed_at': visit['viewed_at'],
-                'item': _mapValue(visit['product']),
-              }),
-          ...recentBusinesses.map((visit) => {
-                'kind': 'business',
-                'viewed_at': visit['viewed_at'],
-                'item': _mapValue(visit['business']),
-              }),
-        ]..sort((a, b) {
-            final first = DateTime.tryParse(a['viewed_at']?.toString() ?? '') ??
-                DateTime.fromMillisecondsSinceEpoch(0);
-            final second = DateTime.tryParse(b['viewed_at']?.toString() ?? '') ??
-                DateTime.fromMillisecondsSinceEpoch(0);
-            return second.compareTo(first);
-          });
+        final recentItems =
+            <Map<String, dynamic>>[
+              ...recentProducts.map(
+                (visit) => {
+                  'kind': 'product',
+                  'viewed_at': visit['viewed_at'],
+                  'item': _mapValue(visit['product']),
+                },
+              ),
+              ...recentBusinesses.map(
+                (visit) => {
+                  'kind': 'business',
+                  'viewed_at': visit['viewed_at'],
+                  'item': _mapValue(visit['business']),
+                },
+              ),
+            ]..sort((a, b) {
+              final first =
+                  DateTime.tryParse(a['viewed_at']?.toString() ?? '') ??
+                  DateTime.fromMillisecondsSinceEpoch(0);
+              final second =
+                  DateTime.tryParse(b['viewed_at']?.toString() ?? '') ??
+                  DateTime.fromMillisecondsSinceEpoch(0);
+              return second.compareTo(first);
+            });
         final listings = switch (_feedMode) {
           'new' => arrivals,
           'recents' => <Map<String, dynamic>>[],
           _ => popular,
         };
-        final visibleListings = (_feedMode == 'product' || _feedMode == 'service')
-            ? allListings.where((item) => item['listing_type'] == _feedMode).toList()
+        final visibleListings =
+            (_feedMode == 'product' || _feedMode == 'service')
+            ? allListings
+                  .where((item) => item['listing_type'] == _feedMode)
+                  .toList()
             : listings;
         final title = switch (_feedMode) {
           'new' => 'New arrivals',
@@ -655,12 +666,7 @@ class _HomeTabState extends State<_HomeTab> {
         return RefreshIndicator(
           onRefresh: _refresh,
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(
-              20,
-              20,
-              20,
-              100,
-            ),
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 100),
             children: [
               if (_feedMode == 'recents'
                   ? recentItems.isEmpty
@@ -668,7 +674,8 @@ class _HomeTabState extends State<_HomeTab> {
                 _feedMode == 'recents'
                     ? const _EmptyView(
                         message: 'Nothing viewed recently',
-                        helper: 'Products and businesses you open will appear here.',
+                        helper:
+                            'Products and businesses you open will appear here.',
                       )
                     : const _EmptyView()
               else ...[
@@ -690,15 +697,12 @@ class _HomeTabState extends State<_HomeTab> {
     );
   }
 
-  Map<String, dynamic>? _mapValue(dynamic value) => value is Map
-      ? Map<String, dynamic>.from(value)
-      : null;
+  Map<String, dynamic>? _mapValue(dynamic value) =>
+      value is Map ? Map<String, dynamic>.from(value) : null;
 
   Widget _buildSearchResults() {
     if (_searchLoading) {
-      return const Center(
-        child: CircularProgressIndicator(),
-      );
+      return const Center(child: CircularProgressIndicator());
     }
 
     if (_searchError != null) {
@@ -708,15 +712,9 @@ class _HomeTabState extends State<_HomeTab> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(
-                Icons.search_off_outlined,
-                size: 52,
-              ),
+              const Icon(Icons.search_off_outlined, size: 52),
               const SizedBox(height: 16),
-              Text(
-                _searchError!,
-                textAlign: TextAlign.center,
-              ),
+              Text(_searchError!, textAlign: TextAlign.center),
               const SizedBox(height: 16),
               FilledButton(
                 onPressed: _performSearch,
@@ -733,18 +731,12 @@ class _HomeTabState extends State<_HomeTab> {
         padding: const EdgeInsets.all(28),
         children: const [
           SizedBox(height: 70),
-          Icon(
-            Icons.search_off_outlined,
-            size: 56,
-          ),
+          Icon(Icons.search_off_outlined, size: 56),
           SizedBox(height: 16),
           Text(
             'No results found',
             textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-            ),
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
           ),
           SizedBox(height: 8),
           Text(
@@ -756,46 +748,29 @@ class _HomeTabState extends State<_HomeTab> {
     }
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(
-        20,
-        20,
-        20,
-        100,
-      ),
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 100),
       children: [
         if (_searchProducts.isNotEmpty) ...[
           Text(
             'Listings',
-            style: Theme.of(context)
-                .textTheme
-                .titleLarge
-                ?.copyWith(
-                  fontWeight: FontWeight.bold,
-                ),
+            style: Theme.of(
+              context,
+            ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 10),
-          ..._searchProducts.map(
-            (listing) => _ListingTile(
-              listing: listing,
-            ),
-          ),
+          ..._searchProducts.map((listing) => _ListingTile(listing: listing)),
         ],
         if (_searchBusinesses.isNotEmpty) ...[
           const SizedBox(height: 20),
           Text(
             'Businesses',
-            style: Theme.of(context)
-                .textTheme
-                .titleLarge
-                ?.copyWith(
-                  fontWeight: FontWeight.bold,
-                ),
+            style: Theme.of(
+              context,
+            ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 10),
           ..._searchBusinesses.map(
-            (business) => _BusinessTile(
-              business: business,
-            ),
+            (business) => _BusinessTile(business: business),
           ),
         ],
       ],
@@ -804,10 +779,7 @@ class _HomeTabState extends State<_HomeTab> {
 }
 
 class _Section extends StatelessWidget {
-  const _Section({
-    required this.title,
-    required this.listings,
-  });
+  const _Section({required this.title, required this.listings});
 
   final String title;
   final List<Map<String, dynamic>> listings;
@@ -819,19 +791,12 @@ class _Section extends StatelessWidget {
       children: [
         Text(
           title,
-          style: Theme.of(context)
-              .textTheme
-              .titleLarge
-              ?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
+          style: Theme.of(
+            context,
+          ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
         ),
         const SizedBox(height: 10),
-        ...listings.map(
-          (listing) => _ListingTile(
-            listing: listing,
-          ),
-        ),
+        ...listings.map((listing) => _ListingTile(listing: listing)),
         const SizedBox(height: 22),
       ],
     );
@@ -839,9 +804,7 @@ class _Section extends StatelessWidget {
 }
 
 class _ListingTile extends StatelessWidget {
-  const _ListingTile({
-    required this.listing,
-  });
+  const _ListingTile({required this.listing});
 
   final Map<String, dynamic> listing;
 
@@ -908,7 +871,7 @@ class _ListingTile extends StatelessWidget {
                     end: Alignment.bottomCenter,
                     colors: [
                       Colors.transparent,
-                      Colors.black.withOpacity(0.72),
+                      Colors.black.withValues(alpha: 0.72),
                     ],
                     stops: const [0.3, 1],
                   ),
@@ -923,7 +886,7 @@ class _ListingTile extends StatelessWidget {
                     vertical: 6,
                   ),
                   decoration: BoxDecoration(
-                    color: colorScheme.surface.withOpacity(0.92),
+                    color: colorScheme.surface.withValues(alpha: 0.92),
                     borderRadius: BorderRadius.circular(20),
                   ),
                   child: Row(
@@ -940,10 +903,10 @@ class _ListingTile extends StatelessWidget {
                       Text(
                         isService ? 'SERVICE' : 'PRODUCT',
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              fontWeight: FontWeight.bold,
-                              color: colorScheme.onSurface,
-                              letterSpacing: 0.5,
-                            ),
+                          fontWeight: FontWeight.bold,
+                          color: colorScheme.onSurface,
+                          letterSpacing: 0.5,
+                        ),
                       ),
                     ],
                   ),
@@ -954,7 +917,7 @@ class _ListingTile extends StatelessWidget {
                 top: 12,
                 child: CircleAvatar(
                   radius: 17,
-                  backgroundColor: Colors.black.withOpacity(0.38),
+                  backgroundColor: Colors.black.withValues(alpha: 0.38),
                   child: const Icon(
                     Icons.arrow_forward,
                     size: 18,
@@ -975,9 +938,9 @@ class _ListingTile extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                            color: titleColor,
-                            fontWeight: FontWeight.bold,
-                          ),
+                        color: titleColor,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                     const SizedBox(height: 4),
                     Row(
@@ -988,8 +951,9 @@ class _ListingTile extends StatelessWidget {
                                 'Campus seller',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                  color: Colors.white.withOpacity(0.9),
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: Colors.white.withValues(alpha: 0.9),
                                 ),
                           ),
                         ),
@@ -998,7 +962,8 @@ class _ListingTile extends StatelessWidget {
                           price,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                          style: Theme.of(context).textTheme.labelLarge
+                              ?.copyWith(
                                 color: titleColor,
                                 fontWeight: FontWeight.w700,
                               ),
@@ -1021,9 +986,7 @@ class _ListingTile extends StatelessWidget {
 
     if (productId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('This listing cannot be opened yet.'),
-        ),
+        const SnackBar(content: Text('This listing cannot be opened yet.')),
       );
       return;
     }
@@ -1055,9 +1018,7 @@ String? _listingImageUrl(Map<String, dynamic> listing) {
 }
 
 class _BusinessTile extends StatelessWidget {
-  const _BusinessTile({
-    required this.business,
-  });
+  const _BusinessTile({required this.business});
 
   final Map<String, dynamic> business;
 
@@ -1068,31 +1029,21 @@ class _BusinessTile extends StatelessWidget {
         : int.tryParse(business['id']?.toString() ?? '');
     return Card(
       child: ListTile(
-        leading: const CircleAvatar(
-          child: Icon(Icons.storefront_outlined),
-        ),
-        title: Text(
-          business['name']?.toString() ??
-              'Unnamed business',
-        ),
+        leading: const CircleAvatar(child: Icon(Icons.storefront_outlined)),
+        title: Text(business['name']?.toString() ?? 'Unnamed business'),
         subtitle: Text(
-          business['description']?.toString() ??
-              'Campus business',
+          business['description']?.toString() ?? 'Campus business',
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
         ),
-        trailing: const Icon(
-          Icons.chevron_right,
-        ),
+        trailing: const Icon(Icons.chevron_right),
         onTap: businessId == null
             ? null
             : () => Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => BusinessProfileScreen(
-                      businessId: businessId,
-                    ),
-                  ),
+                MaterialPageRoute(
+                  builder: (_) => BusinessProfileScreen(businessId: businessId),
                 ),
+              ),
       ),
     );
   }
@@ -1102,40 +1053,27 @@ class _ProfileTab extends ConsumerWidget {
   const _ProfileTab();
 
   @override
-  Widget build(
-    BuildContext context,
-    WidgetRef ref,
-  ) {
+  Widget build(BuildContext context, WidgetRef ref) {
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.all(24),
         child: Column(
-          crossAxisAlignment:
-              CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               'Profile',
-              style: Theme.of(context)
-                  .textTheme
-                  .headlineMedium
-                  ?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
+              style: Theme.of(
+                context,
+              ).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 24),
             Card(
               child: ListTile(
-              leading: const CircleAvatar(
-                child: Icon(Icons.person),
-              ),
-              title: const Text(
-                'Your BluuBase account',
-              ),
-              subtitle: const Text(
-                'Campus marketplace member',
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => _openBusinessProfile(context),
+                leading: const CircleAvatar(child: Icon(Icons.person)),
+                title: const Text('Your BluuBase account'),
+                subtitle: const Text('Campus member'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _openBusinessProfile(context),
               ),
             ),
 
@@ -1143,16 +1081,11 @@ class _ProfileTab extends ConsumerWidget {
               child: ListTile(
                 leading: const Icon(Icons.favorite_outline),
                 title: const Text('Favorites'),
-                subtitle: const Text(
-                  'Products and services you have saved',
-                ),
-                trailing: const Icon(
-                  Icons.chevron_right),
+                subtitle: const Text('Products and services you have saved'),
+                trailing: const Icon(Icons.chevron_right),
                 onTap: () {
                   Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => const FavoritesScreen(),
-                    ),
+                    MaterialPageRoute(builder: (_) => const FavoritesScreen()),
                   );
                 },
               ),
@@ -1195,22 +1128,26 @@ class _ProfileTab extends ConsumerWidget {
             const Spacer(),
             FilledButton.tonalIcon(
               onPressed: () async {
-                await ref
-                    .read(
-                      authControllerProvider
-                          .notifier,
-                    )
-                    .logout();
+                await ref.read(authControllerProvider.notifier).logout();
 
                 if (context.mounted) {
-                  Navigator.of(context)
-                      .pushAndRemoveUntil(
-                    MaterialPageRoute(
-                      builder: (_) =>
-                          const LoginScreen(),
-                    ),
-                    (_) => false,
-                  );
+                  final authState = ref.read(authControllerProvider);
+
+                  if (authState.status == AuthStatus.unauthenticated) {
+                    Navigator.of(context).pushAndRemoveUntil(
+                      MaterialPageRoute(builder: (_) => const LoginScreen()),
+                      (_) => false,
+                    );
+                  } else {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          authState.errorMessage ??
+                              'Could not log out. Please try again.',
+                        ),
+                      ),
+                    );
+                  }
                 }
               },
               icon: const Icon(Icons.logout),
@@ -1246,9 +1183,9 @@ class _ProfileTab extends ConsumerWidget {
     } on DioException catch (error) {
       if (!context.mounted) return;
       if (error.response?.statusCode == 404) {
-        final created = await Navigator.of(context).push(
-          MaterialPageRoute(builder: (_) => const CreateBusinessScreen()),
-        );
+        final created = await Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => const CreateBusinessScreen()));
         final createdBusiness = created is Map
             ? Map<String, dynamic>.from(created)
             : null;
@@ -1269,9 +1206,9 @@ class _ProfileTab extends ConsumerWidget {
       );
     } catch (error) {
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error.toString())),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.toString())));
     }
   }
 }
@@ -1285,17 +1222,13 @@ class _SellTab extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.all(24),
         child: Column(
-          crossAxisAlignment:
-              CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               'Sell',
-              style: Theme.of(context)
-                  .textTheme
-                  .headlineMedium
-                  ?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
+              style: Theme.of(
+                context,
+              ).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
             const Text(
@@ -1309,15 +1242,12 @@ class _SellTab extends StatelessWidget {
                 onPressed: () async {
                   await Navigator.of(context).push(
                     MaterialPageRoute(
-                      builder: (_) =>
-                          const CreateListingScreen(),
+                      builder: (_) => const CreateListingScreen(),
                     ),
                   );
                 },
                 icon: const Icon(Icons.add),
-                label: const Text(
-                  'Create listing',
-                ),
+                label: const Text('Create listing'),
               ),
             ),
           ],
@@ -1342,17 +1272,11 @@ class _EmptyView extends StatelessWidget {
       padding: EdgeInsets.only(top: 80),
       child: Column(
         children: [
-          const Icon(
-            Icons.inventory_2_outlined,
-            size: 52,
-          ),
+          const Icon(Icons.inventory_2_outlined, size: 52),
           const SizedBox(height: 12),
           Text(message),
           const SizedBox(height: 6),
-          Text(
-            helper,
-            textAlign: TextAlign.center,
-          ),
+          Text(helper, textAlign: TextAlign.center),
         ],
       ),
     );
@@ -1360,10 +1284,7 @@ class _EmptyView extends StatelessWidget {
 }
 
 class _ErrorView extends StatelessWidget {
-  const _ErrorView({
-    required this.message,
-    required this.onRetry,
-  });
+  const _ErrorView({required this.message, required this.onRetry});
 
   final String message;
   final Future<void> Function() onRetry;
@@ -1376,14 +1297,9 @@ class _ErrorView extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(
-              Icons.cloud_off_outlined,
-              size: 52,
-            ),
+            const Icon(Icons.cloud_off_outlined, size: 52),
             const SizedBox(height: 16),
-            const Text(
-              'Could not load listings',
-            ),
+            const Text('Could not load listings'),
             const SizedBox(height: 8),
             Text(
               message,
@@ -1392,12 +1308,7 @@ class _ErrorView extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
             ),
             const SizedBox(height: 16),
-            FilledButton(
-              onPressed: onRetry,
-              child: const Text(
-                'Try again',
-              ),
-            ),
+            FilledButton(onPressed: onRetry, child: const Text('Try again')),
           ],
         ),
       ),

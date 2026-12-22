@@ -11,28 +11,26 @@ class AppearanceSettingsScreen extends ConsumerWidget {
     final controller = ref.watch(themeModeProvider);
     return Scaffold(
       appBar: AppBar(title: const Text('Appearance')),
-      body: ListView(
-        children: [
-          RadioListTile<ThemeMode>(
-            value: ThemeMode.system,
-            groupValue: controller.themeMode,
-            title: const Text('Use device setting'),
-            subtitle: const Text('Follow your phone’s light or dark mode'),
-            onChanged: (mode) => _setMode(ref, mode),
-          ),
-          RadioListTile<ThemeMode>(
-            value: ThemeMode.light,
-            groupValue: controller.themeMode,
-            title: const Text('Light'),
-            onChanged: (mode) => _setMode(ref, mode),
-          ),
-          RadioListTile<ThemeMode>(
-            value: ThemeMode.dark,
-            groupValue: controller.themeMode,
-            title: const Text('Dark'),
-            onChanged: (mode) => _setMode(ref, mode),
-          ),
-        ],
+      body: RadioGroup<ThemeMode>(
+        groupValue: controller.themeMode,
+        onChanged: (mode) => _setMode(ref, mode),
+        child: ListView(
+          children: [
+            RadioListTile<ThemeMode>(
+              value: ThemeMode.system,
+              title: const Text('Use device setting'),
+              subtitle: const Text("Follow your phone's light or dark mode"),
+            ),
+            RadioListTile<ThemeMode>(
+              value: ThemeMode.light,
+              title: const Text('Light'),
+            ),
+            RadioListTile<ThemeMode>(
+              value: ThemeMode.dark,
+              title: const Text('Dark'),
+            ),
+          ],
+        ),
       ),
     );
   }

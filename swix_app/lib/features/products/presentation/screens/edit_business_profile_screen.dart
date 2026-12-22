@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../../../core/api/api_client.dart';
 import '../../../../core/services/token_storage.dart';
+import '../../../../core/widgets/campus_location_selector.dart';
 
 class EditBusinessProfileScreen extends StatefulWidget {
   const EditBusinessProfileScreen({super.key, required this.business});
@@ -24,10 +25,17 @@ class _EditBusinessProfileScreenState extends State<EditBusinessProfileScreen> {
   late final TextEditingController _descriptionController;
   XFile? _logo;
   bool _saving = false;
+  int? _campusLocationId;
+  String _locationDetails = '';
 
   @override
   void initState() {
     super.initState();
+    final locationId = widget.business['campus_location'];
+    _campusLocationId = locationId is int
+        ? locationId
+        : int.tryParse(locationId?.toString() ?? '');
+    _locationDetails = widget.business['location_details']?.toString() ?? '';
     _nameController = TextEditingController(
       text: widget.business['name']?.toString() ?? '',
     );
@@ -62,6 +70,9 @@ class _EditBusinessProfileScreenState extends State<EditBusinessProfileScreen> {
       final data = FormData.fromMap({
         'name': _nameController.text.trim(),
         'description': _descriptionController.text.trim(),
+        'campus_location': _campusLocationId,
+        if (_locationDetails.trim().isNotEmpty)
+          'location_details': _locationDetails.trim(),
         if (_logo != null)
           'logo': await MultipartFile.fromFile(
             _logo!.path,
@@ -89,9 +100,9 @@ class _EditBusinessProfileScreenState extends State<EditBusinessProfileScreen> {
       );
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error.toString())),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.toString())));
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -152,6 +163,14 @@ class _EditBusinessProfileScreenState extends State<EditBusinessProfileScreen> {
                   alignLabelWithHint: true,
                   border: OutlineInputBorder(),
                 ),
+              ),
+              CampusLocationSelector(
+                locationId: _campusLocationId,
+                locationDetails: _locationDetails,
+                onLocationChanged: (value) =>
+                    setState(() => _campusLocationId = value),
+                onDetailsChanged: (value) =>
+                    setState(() => _locationDetails = value),
               ),
               const SizedBox(height: 24),
               FilledButton(
