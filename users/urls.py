@@ -6,6 +6,7 @@ from django.urls import include
 
 
 
+from .admin_directory import SuperAdminUsersView
 from .views import (
     CategoryListView,
     RegisterView,
@@ -44,7 +45,6 @@ from .views import (
     PasswordResetRequestView,
     PasswordResetConfirmView,
 )
-from .admin_directory import SuperAdminUsersView
 #BusinessProfileListCreateView
 #BusinessProfileDetailView,
 
@@ -142,7 +142,7 @@ urlpatterns = [
     CategoryRetrieveUpdateDestroyView.as_view(),
     name="category-detail",
 ),
-    
+
     path(
     "profile/",
     UserProfileView.as_view(),
@@ -153,13 +153,13 @@ urlpatterns = [
     "business-dashboard/",
     BusinessDashboardView.as_view(),
 ),
-    
+
     path(
     "search/",
     SearchView.as_view(),
     name="search",
 ),
-    
+
     path(
     "feed/",
     HomeFeedView.as_view(),

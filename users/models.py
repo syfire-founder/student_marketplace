@@ -1,8 +1,13 @@
-from django.db import models
+import logging
+
+from django.db import models, router, transaction
 from django.contrib.auth.models import User
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 from django.db.models import Q
+
+
+logger = logging.getLogger(__name__)
 
 
 class Category(models.Model):
@@ -53,7 +58,7 @@ class BusinessProfile(models.Model):
     logo = models.ImageField(upload_to="business_logos/", blank=True, null=True)
     description = models.TextField(blank=True)
     is_suspended = models.BooleanField(default=False)
-    
+
     category = models.ForeignKey(
         Category,
         on_delete=models.PROTECT
@@ -78,7 +83,7 @@ class BusinessProfile(models.Model):
         if self.campus_location.is_other and self.location_details.strip():
             return f"Other: {self.location_details.strip()}"
         return self.campus_location.name
-    
+
     def __str__(self):
         return self.name
 
@@ -143,6 +148,7 @@ class Product(models.Model):
         return self.name
 
 
+
 class ListingImage(models.Model):
 
     product = models.ForeignKey(
@@ -169,8 +175,8 @@ class ListingImage(models.Model):
                 .first()
             )
 
-        # Capture this before super().save(), because Django commits the
-        # uploaded file to storage during the save process.
+        # Capture this before super().save(), because Django commits
+        # the uploaded file to storage during the save process.
         is_new_upload = bool(
             self.image and not self.image._committed
         )
@@ -194,8 +200,10 @@ class ListingImage(models.Model):
                     pass
 
             raise
+
     def __str__(self):
         return f"image for {self.product.name}"
+
 class Review(models.Model):
     business = models.ForeignKey(
         BusinessProfile,
@@ -511,9 +519,60 @@ class Message(models.Model):
         ordering = ["created_at"]
 
     def save(self, *args, **kwargs):
-        super().save(*args, **kwargs)
+        using = (
+            kwargs.get("using")
+            or self._state.db
+            or router.db_for_write(type(self), instance=self)
+        )
 
-        self.conversation.save(update_fields=["updated_at"])
+        old_attachment_name = None
+
+        if self.pk:
+            old_attachment_name = (
+                type(self).objects
+                .using(using)
+                .filter(pk=self.pk)
+                .values_list("attachment", flat=True)
+                .first()
+            )
+
+        try:
+            with transaction.atomic(using=using):
+                super().save(*args, **kwargs)
+
+                self.conversation.save(
+                    using=using,
+                    update_fields=["updated_at"],
+                )
+
+        except Exception:
+            new_attachment_name = (
+                self.attachment.name if self.attachment else None
+            )
+
+            if (
+                new_attachment_name
+                and new_attachment_name != old_attachment_name
+            ):
+                try:
+                    attachment_field = self._meta.get_field("attachment")
+                    still_referenced = (
+                        type(self).objects
+                        .using(using)
+                        .filter(attachment=new_attachment_name)
+                        .exists()
+                    )
+
+                    if not still_referenced:
+                        attachment_field.storage.delete(new_attachment_name)
+
+                except Exception:
+                    logger.exception(
+                        "Failed to clean up message attachment after save failure: %s",
+                        new_attachment_name,
+                    )
+
+            raise
 
     def __str__(self):
         return f"{self.sender.username}: {self.text[:30]}"
@@ -549,7 +608,7 @@ class ConversationPair(models.Model):
         return f"{self.user_low_id} - {self.user_high_id}"
 
 class Notification(models.Model):
-    
+
     FAVORITE = "favorite"
     FOLLOW = "follow"
     REVIEW = "review"
@@ -557,7 +616,8 @@ class Notification(models.Model):
     REPORT = "report"
 
     NOTIFICATION_TYPES = [
-        (FAVORITE, "Favorite"),(FOLLOW, "Follow"),
+        (FAVORITE, "Favorite"),
+        (FOLLOW, "Follow"),
         (REVIEW, "Review"),
         (MESSAGE, "Message"),
         (REPORT, "Report"),
@@ -659,8 +719,19 @@ class Report(models.Model):
     priority = models.CharField(
         max_length=10,
         choices=PRIORITY_CHOICES,
-        default=PRIORITY_CRITICAL,
+        default=PRIORITY_NORMAL,
         db_index=True,
+    )
+    priority_changed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+    priority_changed_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="priority_changed_reports",
     )
 
     review_status = models.CharField(
@@ -701,8 +772,16 @@ class Report(models.Model):
             ),
             models.CheckConstraint(
                 condition=(
-                    Q(report_type="product", product__isnull=False, business__isnull=True)
-                    | Q(report_type="business", business__isnull=False, product__isnull=True)
+                    Q(
+                        report_type="product",
+                        product__isnull=False,
+                        business__isnull=True,
+                    )
+                    | Q(
+                        report_type="business",
+                        business__isnull=False,
+                        product__isnull=True,
+                    )
                 ),
                 name="report_valid_target",
             ),
@@ -718,10 +797,13 @@ class Report(models.Model):
                 name="report_valid_status",
             ),
             models.CheckConstraint(
-                condition=Q(priority__in=["normal", "critical"]),
+                condition=Q(
+                    priority__in=["normal", "critical"]
+                ),
                 name="report_valid_priority",
             ),
         ]
+
     def __str__(self):
         return f"{self.reporter.username} reported {self.report_type}"
 
@@ -756,9 +838,12 @@ class BusinessSuspension(models.Model):
         blank=True,
         related_name="business_suspensions_created",
     )
+    # Empty only for reconstructed records where the original reason
+    # cannot be established from reliable historical evidence.
     reason = models.TextField(blank=True)
     suspended_at = models.DateTimeField(null=True, blank=True)
 
+    is_legacy_import = models.BooleanField(default=False)
     is_reconciled = models.BooleanField(default=False)
     reconciled_at = models.DateTimeField(null=True, blank=True)
     reconciled_by = models.ForeignKey(
@@ -836,6 +921,7 @@ class AdminProfile(models.Model):
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
     class Meta:
         constraints = [
             models.UniqueConstraint(
@@ -883,6 +969,6 @@ class AdminSchoolAssignment(models.Model):
     def __str__(self):
         return f"{self.admin_profile.user.username} - {self.school.name}"
 
-    
-    
+
+
 # Create your models here.

@@ -61,9 +61,9 @@ class _BusinessProfileScreenState extends State<BusinessProfileScreen> {
   }
 
   Future<void> _addListing() async {
-    final created = await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const CreateListingScreen()),
-    );
+    final created = await Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => const CreateListingScreen()));
     if (created != null && mounted) {
       setState(() => _business = _loadBusiness());
     }
@@ -146,9 +146,9 @@ class _BusinessProfileContent extends StatelessWidget {
                 ? Text(
                     _initials(name),
                     style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                          color: Theme.of(context).colorScheme.onPrimaryContainer,
-                          fontWeight: FontWeight.bold,
-                        ),
+                      color: Theme.of(context).colorScheme.onPrimaryContainer,
+                      fontWeight: FontWeight.bold,
+                    ),
                   )
                 : ClipOval(
                     child: CachedNetworkImage(
@@ -156,9 +156,8 @@ class _BusinessProfileContent extends StatelessWidget {
                       width: 92,
                       height: 92,
                       fit: BoxFit.cover,
-                      errorWidget: (_, __, ___) => Center(
-                        child: Text(_initials(name)),
-                      ),
+                      errorWidget: (_, _, _) =>
+                          Center(child: Text(_initials(name))),
                     ),
                   ),
           ),
@@ -167,10 +166,9 @@ class _BusinessProfileContent extends StatelessWidget {
         Text(
           name,
           textAlign: TextAlign.center,
-          style: Theme.of(context)
-              .textTheme
-              .headlineSmall
-              ?.copyWith(fontWeight: FontWeight.bold),
+          style: Theme.of(
+            context,
+          ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
         ),
         if (business['school_name']?.toString().isNotEmpty == true) ...[
           const SizedBox(height: 4),
@@ -225,8 +223,10 @@ class _BusinessProfileContent extends StatelessWidget {
           style: Theme.of(context).textTheme.bodyLarge,
         ),
         const SizedBox(height: 28),
-        Text('Products and services',
-            style: Theme.of(context).textTheme.titleLarge),
+        Text(
+          'Products and services',
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
         if (business['is_owner'] == true) ...[
           const SizedBox(height: 8),
           Align(
@@ -302,10 +302,10 @@ class _BusinessListingCard extends StatelessWidget {
         onTap: id == null
             ? null
             : () => Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => ProductDetailScreen(productId: id),
-                  ),
+                MaterialPageRoute(
+                  builder: (_) => ProductDetailScreen(productId: id),
                 ),
+              ),
         child: AspectRatio(
           aspectRatio: 1.65,
           child: Stack(
@@ -315,7 +315,7 @@ class _BusinessListingCard extends StatelessWidget {
                 CachedNetworkImage(
                   imageUrl: image,
                   fit: BoxFit.cover,
-                  errorWidget: (_, __, ___) => ColoredBox(
+                  errorWidget: (_, _, _) => ColoredBox(
                     color: Theme.of(context).colorScheme.primaryContainer,
                     child: Icon(
                       isService
@@ -371,9 +371,9 @@ class _BusinessListingCard extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                          ),
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                     const SizedBox(height: 4),
                     Row(
@@ -405,7 +405,10 @@ class _BusinessListingCard extends StatelessWidget {
 }
 
 String _initials(String name) {
-  final parts = name.trim().split(RegExp(r'\s+')).where((part) => part.isNotEmpty);
+  final parts = name
+      .trim()
+      .split(RegExp(r'\s+'))
+      .where((part) => part.isNotEmpty);
   return parts.take(2).map((part) => part[0].toUpperCase()).join();
 }
 
@@ -417,7 +420,9 @@ String? _resolveImageUrl(dynamic value) {
   if (raw == null || raw.trim().isEmpty) return null;
   final uri = Uri.tryParse(raw);
   if (uri == null) return null;
-  return uri.hasScheme ? raw : Uri.parse(ApiClient.baseUrl).resolve(raw).toString();
+  return uri.hasScheme
+      ? raw
+      : Uri.parse(ApiClient.baseUrl).resolve(raw).toString();
 }
 
 String? _logoUrl(dynamic value) {
@@ -425,5 +430,7 @@ String? _logoUrl(dynamic value) {
   if (raw == null || raw.trim().isEmpty) return null;
   final uri = Uri.tryParse(raw);
   if (uri == null) return null;
-  return uri.hasScheme ? raw : Uri.parse(ApiClient.baseUrl).resolve(raw).toString();
+  return uri.hasScheme
+      ? raw
+      : Uri.parse(ApiClient.baseUrl).resolve(raw).toString();
 }

@@ -62,7 +62,7 @@ if not DEBUG and (not ALLOWED_HOSTS or "*" in ALLOWED_HOSTS):
 # Application definition
 
 INSTALLED_APPS = [
-    'django.contrib.admin',
+    'config.admin_apps.BluuBaseAdminConfig',
     'django.contrib.auth',
     'django.contrib.contenttypes',
     'django.contrib.sessions',
@@ -236,11 +236,16 @@ REST_FRAMEWORK = {
     'DEFAULT_PAGINATION_CLASS':
 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 5,
+    'DEFAULT_FILTER_BACKENDS': (
+
+'rest_framework.filters.SearchFilter',
+
+'rest_framework.filters.OrderingFilter',
+    ),
     'DEFAULT_FILTER_BACKENDS': [
-        'django_filters.rest_framework.DjangoFilterBackend',
-        'rest_framework.filters.SearchFilter',
-        'rest_framework.filters.OrderingFilter',
-    ],
+
+'django_filters.rest_framework.DjangoFilterBackend'
+    ]  
 }
 
 

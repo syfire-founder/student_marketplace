@@ -10,7 +10,6 @@ import 'package:video_player/video_player.dart';
 import '../../../../core/api/api_client.dart';
 import '../../../../core/services/token_storage.dart';
 
-
 class ChatScreen extends StatefulWidget {
   const ChatScreen({
     super.key,
@@ -31,7 +30,6 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-
 class _ChatScreenState extends State<ChatScreen> {
   final _composer = TextEditingController();
   final _scrollController = ScrollController();
@@ -50,6 +48,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   List<Map<String, dynamic>> _messages = [];
   bool _isLoading = true;
+  bool _isRefreshingMessages = false;
   bool _isSending = false;
   String? _errorMessage;
 
@@ -61,11 +60,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _pendingProductName = widget.productName;
     _pendingProductImage = widget.productImage;
 
-    _dio = Dio(
-      BaseOptions(
-        baseUrl: ApiClient.baseUrl,
-      ),
-    );
+    _dio = Dio(BaseOptions(baseUrl: ApiClient.baseUrl));
 
     _loadInitialMessages();
 
@@ -86,14 +81,15 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<Options> _authorizedOptions() async {
     final token = await const TokenStorage().getToken();
+
+    if (token == null || token.isEmpty) {
+      throw Exception('No saved login session.');
+    }
+
     _attachmentHeaders = {'Authorization': 'Token $token'};
 
-    return Options(
-      headers: _attachmentHeaders,
-    );
+    return Options(headers: _attachmentHeaders);
   }
-
-
 
   Future<List<Map<String, dynamic>>> _fetchMessages() async {
     final options = await _authorizedOptions();
@@ -102,10 +98,7 @@ class _ChatScreenState extends State<ChatScreen> {
     String? nextUrl = '/messages/?conversation=${widget.conversationId}';
 
     while (nextUrl != null) {
-      final response = await _dio.get(
-        nextUrl,
-        options: options,
-      );
+      final response = await _dio.get(nextUrl, options: options);
 
       final body = response.data;
       final items = body is Map ? body['results'] : body;
@@ -115,9 +108,7 @@ class _ChatScreenState extends State<ChatScreen> {
       }
 
       allMessages.addAll(
-        items.map(
-          (item) => Map<String, dynamic>.from(item as Map),
-        ),
+        items.map((item) => Map<String, dynamic>.from(item as Map)),
       );
 
       final next = body is Map ? body['next'] : null;
@@ -131,8 +122,7 @@ class _ChatScreenState extends State<ChatScreen> {
         final basePath = Uri.parse(ApiClient.baseUrl).path;
         var requestPath = uri.path;
 
-        if (basePath.isNotEmpty &&
-            requestPath.startsWith(basePath)) {
+        if (basePath.isNotEmpty && requestPath.startsWith(basePath)) {
           requestPath = requestPath.substring(basePath.length);
         }
 
@@ -140,14 +130,12 @@ class _ChatScreenState extends State<ChatScreen> {
           requestPath = '/$requestPath';
         }
 
-        nextUrl =
-            '$requestPath${uri.hasQuery ? '?${uri.query}' : ''}';
+        nextUrl = '$requestPath${uri.hasQuery ? '?${uri.query}' : ''}';
       }
     }
 
     return allMessages;
   }
-
 
   Future<List<Map<String, dynamic>>> _fetchNewMessages() async {
     if (_messages.isEmpty) {
@@ -176,11 +164,8 @@ class _ChatScreenState extends State<ChatScreen> {
       return [];
     }
 
-    return items
-        .map((item) => Map<String, dynamic>.from(item as Map))
-        .toList();
+    return items.map((item) => Map<String, dynamic>.from(item as Map)).toList();
   }
-
 
   Future<void> _markConversationAsRead() async {
     try {
@@ -192,8 +177,6 @@ class _ChatScreenState extends State<ChatScreen> {
       // Keep displaying messages if marking them as read fails.
     }
   }
-
-
 
   Future<void> _loadInitialMessages() async {
     try {
@@ -232,11 +215,12 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-
   Future<void> _refreshMessages() async {
-    if (_isLoading) {
+    if (_isLoading || _isRefreshingMessages || !mounted) {
       return;
     }
+
+    _isRefreshingMessages = true;
 
     try {
       final newMessages = await _fetchNewMessages();
@@ -246,12 +230,12 @@ class _ChatScreenState extends State<ChatScreen> {
       }
 
       final existingIds = _messages
-        .map((message) => message['id'].toString())
-        .toSet();
+          .map((message) => message['id'].toString())
+          .toSet();
 
-      final uniqueNewMessages = newMessages.where(
-        (message) => !existingIds.contains(message['id'].toString()),
-      ).toList();
+      final uniqueNewMessages = newMessages
+          .where((message) => !existingIds.contains(message['id'].toString()))
+          .toList();
 
       if (uniqueNewMessages.isEmpty) {
         return;
@@ -269,15 +253,17 @@ class _ChatScreenState extends State<ChatScreen> {
 
       await _markConversationAsRead();
 
-      _scrollToLatest();
+      if (mounted) {
+        _scrollToLatest();
+      }
     } on DioException {
       // Keep displaying existing messages if background refresh fails.
     } catch (_) {
       // Keep displaying existing messages if background refresh fails.
+    } finally {
+      _isRefreshingMessages = false;
     }
   }
-
-
 
   Future<void> _chooseAttachment() async {
     final type = await showModalBottomSheet<String>(
@@ -315,7 +301,9 @@ class _ChatScreenState extends State<ChatScreen> {
     if (await file.length() > 50 * 1024 * 1024) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Photos and videos must be 50 MB or smaller.')),
+          const SnackBar(
+            content: Text('Photos and videos must be 50 MB or smaller.'),
+          ),
         );
       }
       return;
@@ -349,7 +337,8 @@ class _ChatScreenState extends State<ChatScreen> {
             child: SizedBox(
               width: 54,
               height: 54,
-              child: _selectedAttachmentType == 'photo' &&
+              child:
+                  _selectedAttachmentType == 'photo' &&
                       _selectedAttachmentPreview != null
                   ? Image.memory(_selectedAttachmentPreview!, fit: BoxFit.cover)
                   : ColoredBox(
@@ -406,14 +395,14 @@ class _ChatScreenState extends State<ChatScreen> {
           ? {
               'conversation': widget.conversationId,
               'text': text,
-              if (productId != null) 'product': productId,
+              'product': ?productId,
               if (replyToMessage != null) 'reply_to': replyToMessage['id'],
             }
           : FormData.fromMap({
               'conversation': widget.conversationId,
               'text': text,
               'attachment_type': attachmentType,
-              if (productId != null) 'product': productId,
+              'product': ?productId,
               if (replyToMessage != null) 'reply_to': replyToMessage['id'],
               'attachment_upload': await MultipartFile.fromFile(
                 attachment.path,
@@ -439,7 +428,8 @@ class _ChatScreenState extends State<ChatScreen> {
               _replyToMessage?['id']?.toString() == replyToId) {
             _replyToMessage = null;
           }
-          if (attachment != null && _selectedAttachment?.path == attachment.path) {
+          if (attachment != null &&
+              _selectedAttachment?.path == attachment.path) {
             _selectedAttachment = null;
             _selectedAttachmentType = null;
             _selectedAttachmentPreview = null;
@@ -458,9 +448,8 @@ class _ChatScreenState extends State<ChatScreen> {
         return;
       }
 
-      final details = error.response?.data?.toString()
-          ?? error.message
-          ?? 'Unknown error';
+      final details =
+          error.response?.data?.toString() ?? error.message ?? 'Unknown error';
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -476,7 +465,6 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     }
   }
-
 
   void _scrollToLatest() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -513,9 +501,7 @@ class _ChatScreenState extends State<ChatScreen> {
       decoration: BoxDecoration(
         color: colorScheme.surfaceContainerHighest,
         borderRadius: BorderRadius.circular(10),
-        border: Border(
-          left: BorderSide(color: colorScheme.primary, width: 3),
-        ),
+        border: Border(left: BorderSide(color: colorScheme.primary, width: 3)),
       ),
       child: Row(
         children: [
@@ -529,9 +515,9 @@ class _ChatScreenState extends State<ChatScreen> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: colorScheme.primary,
-                        fontWeight: FontWeight.w600,
-                      ),
+                    color: colorScheme.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
                 Text(
                   text?.isNotEmpty == true ? text! : 'Product or service',
@@ -571,23 +557,14 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.sellerName),
-      ),
+      appBar: AppBar(title: Text(widget.sellerName)),
       body: Column(
         children: [
-          Expanded(
-            child: _buildMessagesArea(),
-          ),
+          Expanded(child: _buildMessagesArea()),
           SafeArea(
             top: false,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(
-                16,
-                8,
-                16,
-                12,
-              ),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -610,13 +587,17 @@ class _ChatScreenState extends State<ChatScreen> {
                             color: Theme.of(context).colorScheme.surface,
                             borderRadius: BorderRadius.circular(28),
                             border: Border.all(
-                              color: Theme.of(context).colorScheme.outlineVariant,
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.outlineVariant,
                             ),
                           ),
                           child: Row(
                             children: [
                               IconButton(
-                                onPressed: _isSending ? null : _chooseAttachment,
+                                onPressed: _isSending
+                                    ? null
+                                    : _chooseAttachment,
                                 tooltip: 'Attach a photo or video',
                                 icon: const Icon(Icons.add),
                               ),
@@ -625,7 +606,8 @@ class _ChatScreenState extends State<ChatScreen> {
                                   controller: _composer,
                                   minLines: 1,
                                   maxLines: 4,
-                                  textCapitalization: TextCapitalization.sentences,
+                                  textCapitalization:
+                                      TextCapitalization.sentences,
                                   onSubmitted: (_) => _sendMessage(),
                                   decoration: const InputDecoration(
                                     hintText: 'Write a message',
@@ -715,8 +697,8 @@ class _ChatScreenState extends State<ChatScreen> {
                 Text(
                   'First message about',
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
-                      ),
+                    color: colorScheme.onSurfaceVariant,
+                  ),
                 ),
                 Text(
                   _pendingProductName?.isNotEmpty == true
@@ -724,9 +706,9 @@ class _ChatScreenState extends State<ChatScreen> {
                       : 'Selected listing',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
                 ),
               ],
             ),
@@ -738,9 +720,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Widget _buildMessagesArea() {
     if (_isLoading) {
-      return const Center(
-        child: CircularProgressIndicator(),
-      );
+      return const Center(child: CircularProgressIndicator());
     }
 
     if (_errorMessage != null && _messages.isEmpty) {
@@ -754,19 +734,13 @@ class _ChatScreenState extends State<ChatScreen> {
 
             _loadInitialMessages();
           },
-          child: const Text(
-            'Could not load messages. Try again.',
-          ),
+          child: const Text('Could not load messages. Try again.'),
         ),
       );
     }
 
     if (_messages.isEmpty) {
-      return const Center(
-        child: Text(
-          'Say hello to start the conversation.',
-        ),
-      );
+      return const Center(child: Text('Say hello to start the conversation.'));
     }
 
     return ListView.builder(
@@ -778,13 +752,8 @@ class _ChatScreenState extends State<ChatScreen> {
         return Dismissible(
           key: ValueKey('message-${message['id']}'),
           direction: DismissDirection.horizontal,
-          dismissThresholds: const {
-            DismissDirection.horizontal: 0.18,
-          },
-          background: _replySwipeBackground(
-            context,
-            Alignment.centerLeft,
-          ),
+          dismissThresholds: const {DismissDirection.horizontal: 0.18},
+          background: _replySwipeBackground(context, Alignment.centerLeft),
           secondaryBackground: _replySwipeBackground(
             context,
             Alignment.centerRight,
@@ -802,7 +771,6 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 }
-
 
 class _MessageBubble extends StatelessWidget {
   const _MessageBubble({
@@ -826,17 +794,11 @@ class _MessageBubble extends StatelessWidget {
     final replySender = message['reply_to_sender']?.toString().trim();
 
     return Align(
-      alignment:
-          isMine ? Alignment.centerRight : Alignment.centerLeft,
+      alignment: isMine ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
         margin: const EdgeInsets.only(bottom: 8),
-        padding: const EdgeInsets.symmetric(
-          horizontal: 14,
-          vertical: 10,
-        ),
-        constraints: const BoxConstraints(
-          maxWidth: 300,
-        ),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        constraints: const BoxConstraints(maxWidth: 300),
         decoration: BoxDecoration(
           color: isMine
               ? colorScheme.primaryContainer
@@ -852,7 +814,7 @@ class _MessageBubble extends StatelessWidget {
                 width: double.infinity,
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: colorScheme.surface.withOpacity(0.7),
+                  color: colorScheme.surface.withValues(alpha: 0.7),
                   borderRadius: BorderRadius.circular(8),
                   border: Border(
                     left: BorderSide(color: colorScheme.primary, width: 3),
@@ -869,9 +831,9 @@ class _MessageBubble extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: colorScheme.primary,
-                            fontWeight: FontWeight.w600,
-                          ),
+                        color: colorScheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                     Text(
                       replyText,
@@ -925,9 +887,9 @@ class _MessageBubble extends StatelessWidget {
                     child: Text(
                       productName,
                       style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                            color: colorScheme.primary,
-                          ),
+                        fontWeight: FontWeight.bold,
+                        color: colorScheme.primary,
+                      ),
                     ),
                   ),
                 ],
@@ -999,15 +961,20 @@ class _MessageVideoState extends State<_MessageVideo> {
   @override
   void initState() {
     super.initState();
-    _controller = VideoPlayerController.networkUrl(
-      Uri.parse(widget.url),
-      httpHeaders: widget.httpHeaders,
-    )
-      ..initialize().then((_) {
-        if (mounted) setState(() {});
-      }).catchError((_) {
-        if (mounted) setState(() => _error = 'Video could not be loaded.');
-      });
+    _controller =
+        VideoPlayerController.networkUrl(
+            Uri.parse(widget.url),
+            httpHeaders: widget.httpHeaders,
+          )
+          ..initialize()
+              .then((_) {
+                if (mounted) setState(() {});
+              })
+              .catchError((_) {
+                if (mounted) {
+                  setState(() => _error = 'Video could not be loaded.');
+                }
+              });
     _controller.addListener(_onVideoChanged);
   }
 
@@ -1025,10 +992,7 @@ class _MessageVideoState extends State<_MessageVideo> {
   @override
   Widget build(BuildContext context) {
     if (_error != null) {
-      return SizedBox(
-        height: 160,
-        child: Center(child: Text(_error!)),
-      );
+      return SizedBox(height: 160, child: Center(child: Text(_error!)));
     }
     if (!_controller.value.isInitialized) {
       return const SizedBox(

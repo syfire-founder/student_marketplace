@@ -73,6 +73,12 @@ def get_active_admin_profile(user):
     if not profile.is_active:
         return None
 
+    if profile.role not in {
+        AdminProfile.SUPER_ADMIN,
+        AdminProfile.SCHOOL_ADMIN,
+    }:
+        return None
+
     return profile
 
 

@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'auth_provider.dart';
@@ -7,39 +8,82 @@ enum AuthStatus { initial, loading, authenticated, unauthenticated, error }
 class AuthState {
   final AuthStatus status;
   final String? errorMessage;
+  final String? adminRole;
 
-  const AuthState({required this.status, this.errorMessage});
+  const AuthState({required this.status, this.errorMessage, this.adminRole});
 
-  const AuthState.initial() : status = AuthStatus.initial, errorMessage = null;
+  const AuthState.initial()
+    : status = AuthStatus.initial,
+      errorMessage = null,
+      adminRole = null;
 
-  AuthState copyWith({AuthStatus? status, String? errorMessage}) {
-    return AuthState(status: status ?? this.status, errorMessage: errorMessage);
+  AuthState copyWith({
+    AuthStatus? status,
+    String? errorMessage,
+    String? adminRole,
+    bool clearAdminRole = false,
+  }) {
+    return AuthState(
+      status: status ?? this.status,
+      errorMessage: errorMessage,
+      adminRole: clearAdminRole ? null : adminRole ?? this.adminRole,
+    );
   }
 }
 
 class AuthController extends Notifier<AuthState> {
   @override
-  AuthState build() {
-    return const AuthState.initial();
-  }
+  AuthState build() => const AuthState.initial();
 
   Future<void> checkAuthentication() async {
     state = state.copyWith(status: AuthStatus.loading, errorMessage: null);
 
-    try {
-      final repository = ref.read(authRepositoryProvider);
+    final repository = ref.read(authRepositoryProvider);
 
+    try {
       final token = await repository.getStoredToken();
 
-      if (token != null && token.isNotEmpty) {
-        state = state.copyWith(status: AuthStatus.authenticated);
+      if (token == null || token.isEmpty) {
+        state = const AuthState(status: AuthStatus.unauthenticated);
+        return;
+      }
+
+      final session = await repository.getSession();
+
+      state = AuthState(
+        status: AuthStatus.authenticated,
+        adminRole: session['role'] as String?,
+      );
+    } on DioException catch (e) {
+      final statusCode = e.response?.statusCode;
+
+      if (statusCode == 401) {
+        try {
+          await repository.logout();
+          state = const AuthState(status: AuthStatus.unauthenticated);
+        } catch (_) {
+          state = AuthState(
+            status: AuthStatus.error,
+            errorMessage:
+                'Your session expired, but local credentials could not be cleared. Please retry.',
+          );
+        }
+      } else if (statusCode == 403) {
+        state = AuthState(
+          status: AuthStatus.error,
+          errorMessage:
+              'Your session could not be verified because access was denied.',
+        );
       } else {
-        state = state.copyWith(status: AuthStatus.unauthenticated);
+        state = AuthState(
+          status: AuthStatus.error,
+          errorMessage: 'Unable to verify your session. Check your connection.',
+        );
       }
     } catch (e) {
-      state = state.copyWith(
-        status: AuthStatus.unauthenticated,
-        errorMessage: e.toString(),
+      state = AuthState(
+        status: AuthStatus.error,
+        errorMessage: e.toString().replaceFirst('Exception: ', ''),
       );
     }
   }
@@ -48,18 +92,28 @@ class AuthController extends Notifier<AuthState> {
     required String username,
     required String password,
   }) async {
-    state = state.copyWith(status: AuthStatus.loading, errorMessage: null);
+    state = state.copyWith(
+      status: AuthStatus.loading,
+      errorMessage: null,
+      clearAdminRole: true,
+    );
 
     try {
       final repository = ref.read(authRepositoryProvider);
 
-      await repository.login(username: username, password: password);
+      final result = await repository.login(
+        username: username,
+        password: password,
+      );
 
-      state = state.copyWith(status: AuthStatus.authenticated);
+      state = AuthState(
+        status: AuthStatus.authenticated,
+        adminRole: result['role'] as String?,
+      );
     } catch (e) {
-      state = state.copyWith(
+      state = AuthState(
         status: AuthStatus.error,
-        errorMessage: e.toString(),
+        errorMessage: e.toString().replaceFirst('Exception: ', ''),
       );
     }
   }
@@ -69,26 +123,29 @@ class AuthController extends Notifier<AuthState> {
     required String email,
     required String password,
   }) async {
-    state = state.copyWith(status: AuthStatus.loading, errorMessage: null);
+    state = state.copyWith(
+      status: AuthStatus.loading,
+      errorMessage: null,
+      clearAdminRole: true,
+    );
 
     try {
       final repository = ref.read(authRepositoryProvider);
-
-      final registrationComplete = await repository.register(
+      final complete = await repository.register(
         username: username,
         email: email,
         password: password,
       );
 
-      state = state.copyWith(
-        status: registrationComplete
+      state = AuthState(
+        status: complete
             ? AuthStatus.authenticated
             : AuthStatus.unauthenticated,
       );
     } catch (e) {
-      state = state.copyWith(
+      state = AuthState(
         status: AuthStatus.error,
-        errorMessage: e.toString(),
+        errorMessage: e.toString().replaceFirst('Exception: ', ''),
       );
     }
   }
@@ -97,27 +154,35 @@ class AuthController extends Notifier<AuthState> {
     required String email,
     required String code,
   }) async {
-    state = state.copyWith(status: AuthStatus.loading, errorMessage: null);
+    state = state.copyWith(
+      status: AuthStatus.loading,
+      errorMessage: null,
+      clearAdminRole: true,
+    );
+
     try {
       final repository = ref.read(authRepositoryProvider);
       await repository.verifyRegistration(email: email, code: code);
-      state = state.copyWith(status: AuthStatus.authenticated);
+
+      state = const AuthState(status: AuthStatus.authenticated);
     } catch (e) {
-      state = state.copyWith(status: AuthStatus.error, errorMessage: e.toString());
+      state = AuthState(
+        status: AuthStatus.error,
+        errorMessage: e.toString().replaceFirst('Exception: ', ''),
+      );
     }
   }
 
   Future<void> logout() async {
     try {
       final repository = ref.read(authRepositoryProvider);
-
       await repository.logout();
 
-      state = state.copyWith(status: AuthStatus.unauthenticated);
+      state = const AuthState(status: AuthStatus.unauthenticated);
     } catch (e) {
-      state = state.copyWith(
+      state = AuthState(
         status: AuthStatus.error,
-        errorMessage: e.toString(),
+        errorMessage: e.toString().replaceFirst('Exception: ', ''),
       );
     }
   }

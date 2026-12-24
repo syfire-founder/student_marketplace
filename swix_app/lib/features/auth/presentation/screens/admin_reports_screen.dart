@@ -1,19 +1,22 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/api/api_client.dart';
 import '../../../../core/services/token_storage.dart';
+import '../../providers/auth_state_provider.dart';
 import 'login_screen.dart';
 import 'admin_analytics_screen.dart';
+import 'admin_action_helpers.dart';
 
-class AdminReportsScreen extends StatefulWidget {
+class AdminReportsScreen extends ConsumerStatefulWidget {
   const AdminReportsScreen({super.key});
 
   @override
-  State<AdminReportsScreen> createState() => _AdminReportsScreenState();
+  ConsumerState<AdminReportsScreen> createState() => _AdminReportsScreenState();
 }
 
-class _AdminReportsScreenState extends State<AdminReportsScreen> {
+class _AdminReportsScreenState extends ConsumerState<AdminReportsScreen> {
   late Future<List<Map<String, dynamic>>> _reports;
   final Set<int> _processingReportIds = {};
   String _statusFilter = 'pending';
@@ -26,13 +29,17 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
 
   Future<List<Map<String, dynamic>>> _loadReports() async {
     final token = await const TokenStorage().getToken();
-    if (token == null || token.isEmpty) throw Exception('Please sign in again.');
+    if (token == null || token.isEmpty) {
+      throw Exception('Please sign in again.');
+    }
     final response = await Dio().get(
       '${ApiClient.baseUrl}/reports/',
       options: Options(headers: {'Authorization': 'Token $token'}),
     );
     final data = response.data;
-    final items = data is Map ? data['results'] as List? ?? const [] : data as List;
+    final items = data is Map
+        ? data['results'] as List? ?? const []
+        : data as List;
     return items
         .whereType<Map>()
         .map((item) => Map<String, dynamic>.from(item))
@@ -46,8 +53,23 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
   }
 
   Future<void> _logout() async {
-    await const TokenStorage().deleteToken();
+    await ref.read(authControllerProvider.notifier).logout();
+
     if (!mounted) return;
+
+    final authState = ref.read(authControllerProvider);
+
+    if (authState.status != AuthStatus.unauthenticated) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            authState.errorMessage ?? 'Could not sign out. Please try again.',
+          ),
+        ),
+      );
+      return;
+    }
+
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute(builder: (_) => const LoginScreen()),
       (_) => false,
@@ -64,81 +86,148 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
     if (business['is_suspended'] == suspend) return;
 
     final businessName = business['name']?.toString() ?? 'this business';
-    final confirmed = await showDialog<bool>(
+    final reasonController = TextEditingController();
+    String? validationError;
+
+    final reason = await showDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(
-          suspend ? 'Suspend business profile?' : 'Unsuspend business profile?',
-        ),
-        content: Text(
-          suspend
-              ? '“$businessName” and its listings will be hidden from public browsing. '
-                  'The owner’s user account will stay active and they will receive a '
-                  'message in their inbox.'
-              : '“$businessName” and its listings will be visible in public browsing again. '
-                  'The owner will receive an unsuspension message in their inbox.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel'),
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(
+            suspend
+                ? 'Suspend business profile?'
+                : 'Unsuspend business profile?',
           ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(suspend ? 'Suspend business' : 'Unsuspend business'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                suspend
+                    ? '$businessName and its listings will be hidden from public browsing. '
+                          'The owner\'s user account will stay active and they will receive a '
+                          'message in their inbox.'
+                    : '$businessName and its listings will be visible in public browsing again. '
+                          'The owner will receive an unsuspension message in their inbox.',
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: reasonController,
+                autofocus: true,
+                minLines: 2,
+                maxLines: 4,
+                maxLength: 5000,
+                decoration: InputDecoration(
+                  labelText: suspend
+                      ? 'Suspension reason'
+                      : 'Unsuspension reason',
+                  hintText: 'Enter the reason for this action',
+                  border: const OutlineInputBorder(),
+                  errorText: validationError,
+                  alignLabelWithHint: true,
+                ),
+              ),
+            ],
           ),
-        ],
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final value = reasonController.text.trim();
+
+                if (value.isEmpty) {
+                  setDialogState(() {
+                    validationError = 'A reason is required.';
+                  });
+                  return;
+                }
+
+                if (value.length > 5000) {
+                  setDialogState(() {
+                    validationError =
+                        'The reason cannot exceed 5,000 characters.';
+                  });
+                  return;
+                }
+
+                Navigator.of(dialogContext).pop(value);
+              },
+              child: Text(suspend ? 'Suspend business' : 'Unsuspend business'),
+            ),
+          ],
+        ),
       ),
     );
-    if (confirmed != true || !mounted) return;
+
+    reasonController.dispose();
+
+    if (reason == null || !mounted) return;
 
     setState(() => _processingReportIds.add(reportId));
+
     try {
       final token = await const TokenStorage().getToken();
       if (token == null || token.isEmpty) {
         throw Exception('Please sign in again with the administrator account.');
       }
+
       final action = suspend ? 'suspend' : 'unsuspend';
       final response = await Dio().post(
         '${ApiClient.baseUrl}/reports/$reportId/$action-business/',
+        data: buildBusinessSuspensionPayload(suspend: suspend, reason: reason),
         options: Options(headers: {'Authorization': 'Token $token'}),
       );
+
       final result = response.data is Map
           ? Map<String, dynamic>.from(response.data as Map)
           : const <String, dynamic>{};
+
       if (!mounted) return;
+
       await _refresh();
       if (!mounted) return;
+
       final messageSent = result['message_sent'] == true;
       final reportersNotified = _asInt(result['reporters_notified']) ?? 0;
+
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             suspend
                 ? reportersNotified > 0
-                    ? 'Business profile suspended. Reporting users were notified in their inboxes.'
-                    : 'Business profile suspended.'
+                      ? 'Business profile suspended. Reporting users were notified in their inboxes.'
+                      : 'Business profile suspended.'
                 : messageSent
-                    ? 'Business profile unsuspended. The owner was notified in their inbox.'
-                    : result['detail']?.toString() ?? 'Business profile unsuspended.',
+                ? 'Business profile unsuspended. The owner was notified in their inbox.'
+                : result['detail']?.toString() ??
+                      'Business profile unsuspended.',
           ),
         ),
       );
     } on DioException catch (error) {
       if (!mounted) return;
+
       final detail = error.response?.data is Map
           ? (error.response!.data as Map)['detail']?.toString()
           : null;
+
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(detail ?? 'Could not update this business profile.')),
+        SnackBar(
+          content: Text(detail ?? 'Could not update this business profile.'),
+        ),
       );
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error.toString())),
-      );
+
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.toString())));
     } finally {
-      if (mounted) setState(() => _processingReportIds.remove(reportId));
+      if (mounted) {
+        setState(() => _processingReportIds.remove(reportId));
+      }
     }
   }
 
@@ -189,7 +278,9 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(dismiss ? 'Report dismissed.' : 'Report marked reviewed.'),
+          content: Text(
+            dismiss ? 'Report dismissed.' : 'Report marked reviewed.',
+          ),
         ),
       );
     } on DioException catch (error) {
@@ -202,9 +293,9 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
       );
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error.toString())),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.toString())));
     } finally {
       if (mounted) setState(() => _processingReportIds.remove(reportId));
     }
@@ -212,17 +303,22 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isSuperAdmin = canViewAdminAnalytics(
+      ref.watch(authControllerProvider).adminRole,
+    );
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Admin reports'),
         actions: [
-          IconButton(
-            tooltip: 'Admin analytics',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const AdminAnalyticsScreen()),
+          if (isSuperAdmin)
+            IconButton(
+              tooltip: 'Admin analytics',
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const AdminAnalyticsScreen()),
+              ),
+              icon: const Icon(Icons.insights_outlined),
             ),
-            icon: const Icon(Icons.insights_outlined),
-          ),
           IconButton(
             tooltip: 'Refresh reports',
             onPressed: _refresh,
@@ -250,7 +346,10 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
                   children: [
                     const Text('Could not load reports.'),
                     const SizedBox(height: 12),
-                    FilledButton(onPressed: _refresh, child: const Text('Retry')),
+                    FilledButton(
+                      onPressed: _refresh,
+                      child: const Text('Retry'),
+                    ),
                   ],
                 ),
               ),
@@ -276,9 +375,8 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
                     ButtonSegment(value: 'all', label: Text('All')),
                   ],
                   selected: {_statusFilter},
-                  onSelectionChanged: (selection) => setState(
-                    () => _statusFilter = selection.first,
-                  ),
+                  onSelectionChanged: (selection) =>
+                      setState(() => _statusFilter = selection.first),
                 ),
               ),
               Expanded(
@@ -301,17 +399,20 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
                       : ListView.separated(
                           padding: const EdgeInsets.all(16),
                           itemCount: reports.length,
-                          separatorBuilder: (_, __) =>
-                              const SizedBox(height: 8),
+                          separatorBuilder: (_, _) => const SizedBox(height: 8),
                           itemBuilder: (context, index) {
                             final report = reports[index];
                             final reportId = _asInt(report['id']);
                             return _ReportCard(
                               report: report,
-                              isSuspending: reportId != null &&
+                              isSuspending:
+                                  reportId != null &&
                                   _processingReportIds.contains(reportId),
                               onToggleBusinessSuspension: (suspend) =>
-                                  _setBusinessSuspended(report, suspend: suspend),
+                                  _setBusinessSuspended(
+                                    report,
+                                    suspend: suspend,
+                                  ),
                               onReview: (outcome) =>
                                   _reviewReport(report, outcome: outcome),
                             );
@@ -345,7 +446,8 @@ class _ReportCard extends StatelessWidget {
     final isProduct = report['report_type'] == 'product';
     final target = isProduct
         ? report['product_name']?.toString() ?? 'Product #${report['product']}'
-        : report['business_name']?.toString() ?? 'Business #${report['business']}';
+        : report['business_name']?.toString() ??
+              'Business #${report['business']}';
     final date = DateTime.tryParse(report['created_at']?.toString() ?? '');
     final productDetails = report['product_details'] is Map
         ? Map<String, dynamic>.from(report['product_details'] as Map)
@@ -364,7 +466,9 @@ class _ReportCard extends StatelessWidget {
         : firstImage?.toString();
     return Card(
       child: ExpansionTile(
-        leading: Icon(isProduct ? Icons.inventory_2_outlined : Icons.storefront_outlined),
+        leading: Icon(
+          isProduct ? Icons.inventory_2_outlined : Icons.storefront_outlined,
+        ),
         title: Text(target),
         subtitle: Text(
           '${isProduct ? 'Product report' : 'Business report'} · ${report['reporter'] ?? 'Unknown user'}',
@@ -377,9 +481,7 @@ class _ReportCard extends StatelessWidget {
             alignment: Alignment.centerLeft,
             child: Padding(
               padding: const EdgeInsets.only(bottom: 10),
-              child: Chip(
-                label: Text(_reviewStatusLabel(reviewStatus)),
-              ),
+              child: Chip(label: Text(_reviewStatusLabel(reviewStatus))),
             ),
           ),
           if (productDetails != null) ...[
@@ -391,7 +493,7 @@ class _ReportCard extends StatelessWidget {
                   height: 180,
                   width: double.infinity,
                   fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
                 ),
               ),
               const SizedBox(height: 12),
@@ -406,7 +508,9 @@ class _ReportCard extends StatelessWidget {
             ),
             _AdminDetailLabel(
               label: 'Description',
-              value: productDetails['description']?.toString().trim().isNotEmpty == true
+              value:
+                  productDetails['description']?.toString().trim().isNotEmpty ==
+                      true
                   ? productDetails['description'].toString()
                   : 'No description provided.',
             ),
@@ -433,7 +537,12 @@ class _ReportCard extends StatelessWidget {
             ),
             _AdminDetailLabel(
               label: 'Description',
-              value: businessDetails['description']?.toString().trim().isNotEmpty == true
+              value:
+                  businessDetails['description']
+                          ?.toString()
+                          .trim()
+                          .isNotEmpty ==
+                      true
                   ? businessDetails['description'].toString()
                   : 'No description provided.',
             ),
@@ -469,8 +578,8 @@ class _ReportCard extends StatelessWidget {
                       isSuspending
                           ? (isSuspended ? 'Unsuspending…' : 'Suspending…')
                           : (isSuspended
-                              ? 'Unsuspend business profile'
-                              : 'Suspend business profile'),
+                                ? 'Unsuspend business profile'
+                                : 'Suspend business profile'),
                     ),
                   ),
                 ),
@@ -493,7 +602,9 @@ class _ReportCard extends StatelessWidget {
           Align(
             alignment: Alignment.centerLeft,
             child: Text(
-              date == null ? 'Report #${report['id']}' : 'Submitted ${date.toLocal()}',
+              date == null
+                  ? 'Report #${report['id']}'
+                  : 'Submitted ${date.toLocal()}',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ),
@@ -548,8 +659,8 @@ int? _asInt(dynamic value) =>
     value is int ? value : int.tryParse(value?.toString() ?? '');
 
 String _reviewStatusLabel(String status) => switch (status) {
-      'action_taken' => 'Action taken',
-      'reviewed' => 'Reviewed',
-      'dismissed' => 'Dismissed',
-      _ => 'Pending review',
-    };
+  'action_taken' => 'Action taken',
+  'reviewed' => 'Reviewed',
+  'dismissed' => 'Dismissed',
+  _ => 'Pending review',
+};

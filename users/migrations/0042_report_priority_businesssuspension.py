@@ -44,7 +44,23 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='report',
             name='priority',
-            field=models.CharField(choices=[('normal', 'Normal'), ('critical', 'Critical')], db_index=True, default='critical', max_length=10),
+            field=models.CharField(choices=[('normal', 'Normal'), ('critical', 'Critical')], db_index=True, default='normal', max_length=10),
+        ),
+        migrations.AddField(
+            model_name='report',
+            name='priority_changed_at',
+            field=models.DateTimeField(blank=True, null=True),
+        ),
+        migrations.AddField(
+            model_name='report',
+            name='priority_changed_by',
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.SET_NULL,
+                related_name='priority_changed_reports',
+                to=settings.AUTH_USER_MODEL,
+            ),
         ),
         migrations.CreateModel(
             name='BusinessSuspension',

@@ -1,5 +1,12 @@
-from django.core.exceptions import ValidationError as DjangoValidationError
+import warnings
+
+import av
+
+from PIL import Image, UnidentifiedImageError
+from .models import AdminProfile, AdminSchoolAssignment
+from django.db import transaction
 from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 from .models import BusinessProfile, Product
 from .models import ListingImage
@@ -17,7 +24,6 @@ from .models import (
     CommunityPost,
 )
 from django.db.models import Avg
-from django.db import transaction
 from django.urls import reverse
 from .models import Conversation, Message, ProductView, Report
 
@@ -35,7 +41,7 @@ class CategorySerializer(serializers.ModelSerializer):
                 )
 
         return value
-    
+
 class BusinessProfileSerializer(serializers.ModelSerializer):
     products = serializers.SerializerMethodField()
     is_owner = serializers.SerializerMethodField()
@@ -98,9 +104,6 @@ class BusinessProfileSerializer(serializers.ModelSerializer):
             "location_label",
             "is_owner",
         ]
-        extra_kwargs = {
-            "role": {"validators": []},
-        }
 
     def validate(self, attrs):
         request = self.context.get("request")
@@ -165,20 +168,6 @@ class BusinessProfileSerializer(serializers.ModelSerializer):
 
         return attrs
 
-        if school is None or location.school_id != school.id:
-            raise serializers.ValidationError({
-                "campus_location": "Choose a location inside your business's school."
-            })
-
-        if location.is_other and not details:
-            raise serializers.ValidationError({
-                "location_details": "Specify the location inside your school campus."
-            })
-
-        if not location.is_other:
-            attrs["location_details"] = ""
-
-        return attrs
     def get_is_owner(self, obj):
         request = self.context.get("request")
         return bool(
@@ -209,8 +198,8 @@ class BusinessProfileSerializer(serializers.ModelSerializer):
             many=True,
             context=self.context,
         ).data
-    
-    
+
+
 
 
 class UserRegisterSerializer(serializers.ModelSerializer):
@@ -279,7 +268,7 @@ class ListingImageSerializer(serializers.ModelSerializer):
             )
 
         return value
-    
+
 
 
 class ProductSerializer(serializers.ModelSerializer):
@@ -374,8 +363,8 @@ class ProductSerializer(serializers.ModelSerializer):
             and request.user.is_authenticated
             and obj.business.user_id == request.user.id
         )
-            
-        
+
+
 
 class SchoolSerializer(serializers.ModelSerializer):
     class Meta:
@@ -598,6 +587,150 @@ class ConversationSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
 
+MESSAGE_PHOTO_FORMATS = {
+    "jpg": {"JPEG"},
+    "jpeg": {"JPEG"},
+    "png": {"PNG"},
+    "gif": {"GIF"},
+    "webp": {"WEBP"},
+}
+
+MESSAGE_VIDEO_EXTENSIONS = {"mp4", "mov", "webm", "m4v"}
+
+
+def validate_message_photo(attachment, extension):
+    try:
+        attachment.seek(0)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+
+            image = Image.open(attachment)
+            detected_format = image.format
+            image.verify()
+
+        if detected_format not in MESSAGE_PHOTO_FORMATS[extension]:
+            raise serializers.ValidationError(
+                {"attachment": "The photo contents do not match the file extension."}
+            )
+
+    except serializers.ValidationError:
+        raise
+    except (
+        UnidentifiedImageError,
+        OSError,
+        SyntaxError,
+        ValueError,
+        Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
+    ):
+        raise serializers.ValidationError(
+            {"attachment": "The uploaded photo is invalid or corrupted."}
+        )
+    finally:
+        attachment.seek(0)
+
+
+def validate_message_video(attachment, extension):
+    try:
+        attachment.seek(0)
+
+        if extension == "webm":
+            header = attachment.read(4096)
+
+            if not header.startswith(b"\x1a\x45\xdf\xa3"):
+                raise serializers.ValidationError({
+                    "attachment": "The uploaded file is not a valid WebM container."
+                })
+
+            doctype_index = header.find(b"\x42\x82")
+
+            if doctype_index < 0 or doctype_index + 3 > len(header):
+                raise serializers.ValidationError({
+                    "attachment": "The uploaded file does not identify itself as WebM."
+                })
+
+            length_byte = header[doctype_index + 2]
+            mask = 0x80
+            length = 1
+
+            while length <= 8 and not (length_byte & mask):
+                mask >>= 1
+                length += 1
+
+            if length > 8 or length_byte == 0:
+                raise serializers.ValidationError({
+                    "attachment": "The uploaded WebM header is invalid."
+                })
+
+            value_length = length_byte & (mask - 1)
+            value_start = doctype_index + 2 + length
+            value_end = value_start + value_length
+
+            if value_end > len(header):
+                raise serializers.ValidationError({
+                    "attachment": "The uploaded WebM header is incomplete."
+                })
+
+            if header[value_start:value_end] != b"webm":
+                raise serializers.ValidationError({
+                    "attachment": "The uploaded file is not a WebM video."
+                })
+
+        attachment.seek(0)
+
+        with av.open(attachment, mode="r") as container:
+            detected_formats = set(container.format.name.split(","))
+
+            if extension == "webm":
+                format_matches = "webm" in detected_formats
+            else:
+                format_matches = bool(
+                    detected_formats.intersection({"mov", "mp4"})
+                )
+
+            if not format_matches:
+                raise serializers.ValidationError({
+                    "attachment": "The video container does not match the file extension."
+                })
+
+            video_stream = next(
+                (
+                    stream
+                    for stream in container.streams
+                    if stream.type == "video"
+                ),
+                None,
+            )
+
+            if video_stream is None:
+                raise serializers.ValidationError({
+                    "attachment": "The uploaded file does not contain a video stream."
+                })
+
+            first_frame = next(
+                container.decode(video=video_stream.index),
+                None,
+            )
+
+            if first_frame is None:
+                raise serializers.ValidationError({
+                    "attachment": "The uploaded video contains no decodable video frames."
+                })
+
+    except serializers.ValidationError:
+        raise
+    except (
+        av.error.FFmpegError,
+        OSError,
+        ValueError,
+        EOFError,
+    ):
+        raise serializers.ValidationError({
+            "attachment": "The uploaded video is invalid, corrupted, or unsupported."
+        })
+    finally:
+        attachment.seek(0)
 
 
 class MessageSerializer(serializers.ModelSerializer):
@@ -657,20 +790,21 @@ class MessageSerializer(serializers.ModelSerializer):
     def get_is_mine(self, obj):
         request = self.context.get("request")
         return bool(request and request.user == obj.sender)
-    
-    def get_fields(self):
-        fields = super().get_fields()
-
-        # A message's conversation and context cannot be changed
-        # after creation. This prevents messages from being moved
-        # into conve rsations the sender does not participate in.
-        if self.instance is not None:
-            for field_name in ("conversation", "product", "reply_to"):
-                fields[field_name].read_only = True
-
-        return fields
 
     def validate(self, attrs):
+        if self.instance is not None:
+            protected_relationships = ("conversation", "product", "reply_to")
+            attempted_changes = [
+                field
+                for field in protected_relationships
+                if field in self.initial_data
+            ]
+            if attempted_changes:
+                raise serializers.ValidationError({
+                    field: "This relationship cannot be changed after the message is created."
+                    for field in attempted_changes
+                })
+
         text = attrs.get("text", getattr(self.instance, "text", ""))
         attachment = attrs.get(
             "attachment",
@@ -712,7 +846,6 @@ class MessageSerializer(serializers.ModelSerializer):
                     "attachment_type": "The attachment type does not match the file."
                 })
 
-            # Only inspect the bytes when a new upload is supplied.
             if "attachment" in attrs:
                 if expected_type == "photo":
                     validate_message_photo(attachment, extension)
@@ -724,7 +857,6 @@ class MessageSerializer(serializers.ModelSerializer):
             attrs["attachment_type"] = ""
 
         return attrs
-
     class Meta:
         model = Message
         fields = [
@@ -759,7 +891,7 @@ class MessageSerializer(serializers.ModelSerializer):
 
 
 
-        
+
 class BusinessFollowSerializer(serializers.ModelSerializer):
     user = serializers.StringRelatedField(read_only=True)
 
@@ -903,6 +1035,10 @@ class RecentlyViewedSerializer(serializers.ModelSerializer):
 
 class ReportSerializer(serializers.ModelSerializer):
     reporter = serializers.StringRelatedField(read_only=True)
+    priority_changed_by = serializers.StringRelatedField(
+        read_only=True,
+        allow_null=True,
+    )
     product_name = serializers.CharField(
         source="product.name",
         read_only=True,
@@ -928,9 +1064,11 @@ class ReportSerializer(serializers.ModelSerializer):
             "business_name",
             "business_details",
             "reason",
-            "priority",
             "reporter",
             "created_at",
+            "priority",
+            "priority_changed_at",
+            "priority_changed_by",
             "review_status",
             "reviewed_at",
             "reviewed_by",
@@ -938,8 +1076,10 @@ class ReportSerializer(serializers.ModelSerializer):
 
         read_only_fields = [
             "id",
-            "priority",
             "created_at",
+            "priority",
+            "priority_changed_at",
+            "priority_changed_by",
             "review_status",
             "reviewed_at",
             "reviewed_by",
@@ -951,10 +1091,12 @@ class ReportSerializer(serializers.ModelSerializer):
             business = obj.product.business
         if business is None:
             return None
+
         logo = business.logo.url if business.logo else None
         request = self.context.get("request")
         if logo and request is not None:
             logo = request.build_absolute_uri(logo)
+
         return {
             "id": business.id,
             "name": business.name,
@@ -972,6 +1114,7 @@ class ReportSerializer(serializers.ModelSerializer):
         )
         product = attrs.get("product", getattr(self.instance, "product", None))
         business = attrs.get("business", getattr(self.instance, "business", None))
+
         if report_type == Report.PRODUCT:
             if product is None:
                 raise serializers.ValidationError(
@@ -994,11 +1137,13 @@ class ReportSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"report_type": "Choose product or business."}
             )
+
         reason = attrs.get("reason", getattr(self.instance, "reason", ""))
         if not reason.strip():
             raise serializers.ValidationError(
                 {"reason": "Explain why you are reporting this."}
             )
+
         # Prevent the same user from having multiple pending
         # reports for the same product or business.
         request = self.context.get("request")
@@ -1021,9 +1166,8 @@ class ReportSerializer(serializers.ModelSerializer):
                     raise serializers.ValidationError({
                         "business": "You already have a pending report for this business."
                     })
-        return attrs
-from .models import AdminProfile, AdminSchoolAssignment
 
+        return attrs
 
 
 class AdminProfileManagementSerializer(serializers.ModelSerializer):
@@ -1064,24 +1208,25 @@ class AdminProfileManagementSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
-        extra_kwargs = {
-            "role": {
-                "validators": [],
-            },
-        }
 
     def get_school_names(self, obj):
         return list(obj.schools.order_by("name").values_list("name", flat=True))
 
     def get_created_by_username(self, obj):
         return obj.created_by.username if obj.created_by else None
+
     def to_internal_value(self, data):
-        if isinstance(data, dict) and "is_superuser" in data:
-            raise serializers.ValidationError({
-                "is_superuser": "This field is not permitted."
-            })
+        if isinstance(data, dict):
+            forbidden_fields = {
+                field: "This field is not permitted."
+                for field in ("is_superuser", "is_staff")
+                if field in data
+            }
+            if forbidden_fields:
+                raise serializers.ValidationError(forbidden_fields)
 
         return super().to_internal_value(data)
+
     def validate(self, attrs):
         user_data = attrs.get("user", {})
         username = user_data.get("username")
@@ -1128,6 +1273,55 @@ class AdminProfileManagementSerializer(serializers.ModelSerializer):
             self.instance.role if self.instance else None,
         )
 
+        if (
+            role == AdminProfile.SUPER_ADMIN
+            and (
+                self.instance is None
+                or self.instance.role != AdminProfile.SUPER_ADMIN
+            )
+        ):
+            raise serializers.ValidationError({
+                "role": (
+                    "A Super Admin can only be provisioned through the "
+                    "controlled initial setup process."
+                )
+            })
+
+        requested_active = attrs.get(
+            "is_active",
+            self.instance.is_active if self.instance else True,
+        )
+
+        if (
+            self.instance is not None
+            and requested_active
+            and not self.instance.is_active
+            and not self.instance.user.is_active
+        ):
+            raise serializers.ValidationError({
+                "is_active": (
+                    "Reactivate the underlying user account separately "
+                    "before restoring administrator privileges."
+                )
+            })
+
+        if (
+            self.instance is not None
+            and self.instance.role == AdminProfile.SUPER_ADMIN
+            and requested_active
+            and not self.instance.is_active
+            and AdminProfile.objects.filter(
+                role=AdminProfile.SUPER_ADMIN,
+                is_active=True,
+            ).exclude(pk=self.instance.pk).exists()
+        ):
+            raise serializers.ValidationError({
+                "is_active": (
+                    "Another active Super Admin already exists. "
+                    "Deactivate that account before reactivating this one."
+                )
+            })
+
         if role == AdminProfile.SCHOOL_ADMIN and not school_ids:
             raise serializers.ValidationError({
                 "school_ids": "A School Admin must be assigned at least one school."
@@ -1137,27 +1331,6 @@ class AdminProfileManagementSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({
                 "school_ids": "A Super Admin must not have school restrictions."
             })
-        is_active = attrs.get(
-            "is_active",
-            self.instance.is_active if self.instance else True,
-        )
-
-        if role == AdminProfile.SUPER_ADMIN and is_active:
-            active_super_admins = AdminProfile.objects.filter(
-                role=AdminProfile.SUPER_ADMIN,
-                is_active=True,
-            )
-
-            if self.instance:
-                active_super_admins = active_super_admins.exclude(
-                    pk=self.instance.pk
-                )
-
-            if active_super_admins.exists():
-                raise serializers.ValidationError({
-                    "role": "An active Super Admin already exists. "
-                            "Create an inactive profile or transfer the role."
-                })
 
         password = attrs.get("password")
         if not self.instance and not password:
@@ -1230,6 +1403,7 @@ class AdminProfileManagementSerializer(serializers.ModelSerializer):
             setattr(instance, field, value)
 
         user.is_staff = True
+        user.is_superuser = False
 
         user.save()
         instance.save()

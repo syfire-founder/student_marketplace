@@ -9,7 +9,7 @@ class AuthRepository {
 
   AuthRepository({required this.apiClient, required this.tokenStorage});
 
-  Future<String> login({
+  Future<Map<String, dynamic>> login({
     required String username,
     required String password,
   }) async {
@@ -19,18 +19,59 @@ class AuthRepository {
         data: {'username': username, 'password': password},
       );
 
-      final token = response.data['token'];
+      final data = Map<String, dynamic>.from(response.data as Map);
+      final token = data['token']?.toString();
 
-      if (token == null || token.toString().isEmpty) {
+      if (token == null || token.isEmpty) {
         throw Exception('Login succeeded but no token was returned.');
       }
 
-      await tokenStorage.saveToken(token.toString());
+      final isAdmin = data['is_admin'] == true;
+      final role = data['role']?.toString();
 
-      return token.toString();
+      if (isAdmin && role != 'super_admin' && role != 'school_admin') {
+        throw Exception('The administrator account has an invalid role.');
+      }
+
+      await tokenStorage.saveToken(
+        token,
+        isAdmin: isAdmin,
+        role: isAdmin ? role : null,
+      );
+
+      return {'is_admin': isAdmin, 'role': isAdmin ? role : null};
     } on DioException catch (e) {
       throw Exception(_extractError(e));
     }
+  }
+
+  Future<Map<String, dynamic>> getSession() async {
+    final token = await tokenStorage.getToken();
+
+    if (token == null || token.isEmpty) {
+      throw Exception('No saved login session.');
+    }
+
+    final response = await apiClient.dio.get(
+      '/auth/session/',
+      options: Options(headers: {'Authorization': 'Token $token'}),
+    );
+
+    final data = Map<String, dynamic>.from(response.data as Map);
+    final isAdmin = data['is_admin'] == true;
+    final role = data['role']?.toString();
+
+    if (isAdmin && role != 'super_admin' && role != 'school_admin') {
+      throw Exception('The administrator account has an invalid role.');
+    }
+
+    await tokenStorage.saveToken(
+      token,
+      isAdmin: isAdmin,
+      role: isAdmin ? role : null,
+    );
+
+    return {'is_admin': isAdmin, 'role': isAdmin ? role : null};
   }
 
   Future<bool> register({
@@ -41,21 +82,16 @@ class AuthRepository {
     try {
       final response = await apiClient.dio.post(
         '/auth/register/',
-        data: {
-          'username': username,
-          'email': email,
-          'password': password,
-        },
+        data: {'username': username, 'email': email, 'password': password},
       );
 
       final token = response.data['token']?.toString();
+
       if (token != null && token.isNotEmpty) {
-        await tokenStorage.saveToken(
-          token,
-          isAdmin: response.data['is_admin'] == true,
-        );
+        await tokenStorage.saveToken(token);
         return true;
       }
+
       return false;
     } on DioException catch (e) {
       throw Exception(_extractError(e));
@@ -71,10 +107,13 @@ class AuthRepository {
         '/auth/verify-registration/',
         data: {'email': email, 'code': code},
       );
+
       final token = response.data['token']?.toString();
+
       if (token == null || token.isEmpty) {
         throw Exception('Registration could not be completed.');
       }
+
       await tokenStorage.saveToken(token);
       return token;
     } on DioException catch (e) {
@@ -93,7 +132,7 @@ class AuthRepository {
   String _extractError(DioException error) {
     final data = error.response?.data;
 
-    if (data is Map<String, dynamic>) {
+    if (data is Map) {
       if (data['detail'] != null) {
         return data['detail'].toString();
       }
