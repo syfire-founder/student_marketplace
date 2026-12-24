@@ -1,3 +1,4 @@
+from .admin_moderation import SuperAdminReportsView
 from django.urls import path
 from rest_framework.routers import DefaultRouter
 from django.conf import settings
@@ -6,7 +7,6 @@ from django.urls import include
 
 
 
-from .admin_directory import SuperAdminUsersView
 from .admin_businesses import SuperAdminBusinessesView
 from .admin_listings import SuperAdminListingsView
 from .views import (
@@ -47,6 +47,7 @@ from .views import (
     PasswordResetRequestView,
     PasswordResetConfirmView,
 )
+from .admin_directory import SuperAdminUsersView
 #BusinessProfileListCreateView
 #BusinessProfileDetailView,
 
@@ -127,6 +128,7 @@ urlpatterns = [
     path('auth/login/', RegularLoginView.as_view(), name='login'),
     path('auth/admin-login/', AdminLoginView.as_view(), name='admin-login'),
     path('auth/session/', SessionView.as_view(), name='session'),
+    path('admin-moderation/', SuperAdminReportsView.as_view(), name='admin-moderation'),
     path('admin-listings/', SuperAdminListingsView.as_view(), name='admin-listings'),
     path('admin-businesses/', SuperAdminBusinessesView.as_view(), name='admin-businesses'),
     path('admin-users/', SuperAdminUsersView.as_view(), name='admin-users'),
@@ -146,7 +148,7 @@ urlpatterns = [
     CategoryRetrieveUpdateDestroyView.as_view(),
     name="category-detail",
 ),
-
+    
     path(
     "profile/",
     UserProfileView.as_view(),
@@ -157,13 +159,13 @@ urlpatterns = [
     "business-dashboard/",
     BusinessDashboardView.as_view(),
 ),
-
+    
     path(
     "search/",
     SearchView.as_view(),
     name="search",
 ),
-
+    
     path(
     "feed/",
     HomeFeedView.as_view(),
