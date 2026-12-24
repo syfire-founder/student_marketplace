@@ -1,3 +1,4 @@
+from .admin_schools import SuperAdminSchoolsView, SuperAdminSchoolDetailView
 from .admin_moderation import SuperAdminReportsView
 from django.urls import path
 from rest_framework.routers import DefaultRouter
@@ -128,6 +129,8 @@ urlpatterns = [
     path('auth/login/', RegularLoginView.as_view(), name='login'),
     path('auth/admin-login/', AdminLoginView.as_view(), name='admin-login'),
     path('auth/session/', SessionView.as_view(), name='session'),
+    path('admin-schools/', SuperAdminSchoolsView.as_view(), name='admin-schools'),
+    path('admin-schools/<int:pk>/', SuperAdminSchoolDetailView.as_view(), name='admin-school-detail'),
     path('admin-moderation/', SuperAdminReportsView.as_view(), name='admin-moderation'),
     path('admin-listings/', SuperAdminListingsView.as_view(), name='admin-listings'),
     path('admin-businesses/', SuperAdminBusinessesView.as_view(), name='admin-businesses'),
