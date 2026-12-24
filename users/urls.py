@@ -7,6 +7,7 @@ from django.urls import include
 
 
 from .admin_directory import SuperAdminUsersView
+from .admin_businesses import SuperAdminBusinessesView
 from .views import (
     CategoryListView,
     RegisterView,
@@ -125,6 +126,7 @@ urlpatterns = [
     path('auth/login/', RegularLoginView.as_view(), name='login'),
     path('auth/admin-login/', AdminLoginView.as_view(), name='admin-login'),
     path('auth/session/', SessionView.as_view(), name='session'),
+    path('admin-businesses/', SuperAdminBusinessesView.as_view(), name='admin-businesses'),
     path('admin-users/', SuperAdminUsersView.as_view(), name='admin-users'),
     path('admin-analytics/', AdminAnalyticsView.as_view(), name='admin-analytics'),
     path('app-visits/', AppVisitView.as_view(), name='app-visits'),
