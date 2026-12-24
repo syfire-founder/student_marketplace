@@ -16,6 +16,7 @@ from .models import (
     AccountRecoveryCode, CampusLocation,
 )
 from .serializers import BusinessProfileSerializer, ProductSerializer, ListingImageSerializer
+from .serializers import AdminProfileManagementSerializer
 
 from rest_framework import generics, permissions
 from .models import Category
@@ -27,7 +28,13 @@ from rest_framework.response import Response
 from django.contrib.auth.models import User
 from django.contrib.auth import authenticate
 from .serializers import UserRegisterSerializer
-from .permissions import IsOwnerOrReadOnly, IsBusinessOwnerOrReadOnly
+from .permissions import (
+    IsOwnerOrReadOnly,
+    IsBusinessOwnerOrReadOnly,
+    IsBluuBaseAdmin,
+    IsBluuBaseSuperAdmin,
+    get_active_admin_profile,
+)
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticatedOrReadOnly
 from rest_framework.viewsets import ModelViewSet
@@ -36,7 +43,7 @@ from django.db.models import Q
 from django_filters.rest_framework import DjangoFilterBackend
 from .models import ListingImage
 from django.shortcuts import get_object_or_404
-from rest_framework.permissions import AllowAny, IsAdminUser
+from rest_framework.permissions import AllowAny
 from .models import School
 from .serializers import (
     SchoolSerializer,
@@ -77,9 +84,14 @@ from .models import Notification
 from .serializers import NotificationSerializer, SearchSerializer, HomeFeedSerializer, RecentlyViewedSerializer
 from .pagination import MarketplacePagination
 from .models import Report
-from .serializers import ReportSerializer
-from django.db import transaction, IntegrityError
+from .serializers import (
+    ReportSerializer,
+    AdminProfileManagementSerializer,
+)
+from django.db import transaction, IntegrityError, connection
 from django.http import FileResponse
+from .models import AdminProfile, AdminSchoolAssignment
+from .models import BusinessSuspension
 import mimetypes
 
 
@@ -182,8 +194,6 @@ class UserProfileView(generics.RetrieveUpdateAPIView):
 
 def _school_scoped_queryset(queryset, user, school_field):
     """Keep marketplace data within the signed-in user's selected school."""
-    if user.is_staff:
-        return queryset
     if not user.is_authenticated:
         return queryset.none()
     try:
@@ -209,8 +219,6 @@ class BusinessProfileViewSet(viewsets.ModelViewSet):
             "school", "campus_location", "user", "category"
         )
         user = self.request.user
-        if user.is_staff:
-            return queryset
         if not user.is_authenticated:
             return queryset.none()
         try:
@@ -221,7 +229,7 @@ class BusinessProfileViewSet(viewsets.ModelViewSet):
             return queryset.none()
         return queryset.filter(
             Q(is_suspended=False, school=school) | Q(user=user, school=school)
-        )
+        ).order_by("-id")
 
     @action(
         detail=False,
@@ -317,27 +325,19 @@ class CategoryListCreateView(generics.ListCreateAPIView):
     serializer_class = CategorySerializer
 
     def get_permissions(self):
-        if self.request.method == "GET":
+        if self.request.method in ["GET", "HEAD", "OPTIONS"]:
             return [AllowAny()]
-        return [IsAdminUser()]
+        return [IsBluuBaseSuperAdmin()]
+
 
 class CategoryRetrieveUpdateDestroyView(generics.RetrieveUpdateDestroyAPIView):
     queryset = Category.objects.all()
     serializer_class = CategorySerializer
 
     def get_permissions(self):
-        if self.request.method == "GET":
+        if self.request.method in ["GET", "HEAD", "OPTIONS"]:
             return [AllowAny()]
-        return [IsAdminUser()]
-
-class CategoryRetrieveUpdateDestroyView(generics.RetrieveUpdateDestroyAPIView):
-    queryset = Category.objects.all()
-    serializer_class = CategorySerializer
-    permission_classes = [IsAuthenticated]
-
-
-
-
+        return [IsBluuBaseSuperAdmin()]
 
 
 class RegisterView(APIView):
@@ -604,6 +604,13 @@ class PasswordResetConfirmView(APIView):
 
 
 class RegularLoginView(APIView):
+    """
+    Shared sign-in for every BluuBase account.
+
+    Only an active AdminProfile grants BluuBase administrator access.
+    Django staff/superuser flags and business profiles do not determine
+    the account type.
+    """
     permission_classes = [AllowAny]
 
     def post(self, request):
@@ -617,37 +624,69 @@ class RegularLoginView(APIView):
                 {"detail": "Incorrect username or password."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if user.is_staff:
+
+        try:
+            admin_profile = user.admin_profile
+        except AdminProfile.DoesNotExist:
+            admin_profile = None
+
+        if admin_profile is not None and not admin_profile.is_active:
             return Response(
-                {"detail": "Use the administrator sign-in."},
+                {"detail": "This administrator account is inactive. Contact BluuBase support."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+
         token, _ = Token.objects.get_or_create(user=user)
-        return Response({"token": token.key, "is_admin": False})
+        response_data = {
+            "token": token.key,
+            "is_admin": admin_profile is not None,
+        }
+
+        if admin_profile is not None:
+            response_data["role"] = admin_profile.role
+
+        return Response(response_data)
 
 
-class AdminLoginView(APIView):
-    permission_classes = [AllowAny]
+class AdminLoginView(RegularLoginView):
+    """
+    Backward-compatible alias for older clients.
 
-    def post(self, request):
-        user = authenticate(
-            request,
-            username=request.data.get("username"),
-            password=request.data.get("password"),
-        )
-        if user is None:
+    New clients use /auth/login/. Both URLs apply identical account
+    classification; there is no separate administrator login flow.
+    """
+    pass
+
+
+
+class SessionView(APIView):
+    """
+    Return the account type associated with the authenticated token.
+
+    The database AdminProfile is authoritative; client-side role data
+    is refreshed from this endpoint whenever the app starts.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        try:
+            admin_profile = request.user.admin_profile
+        except AdminProfile.DoesNotExist:
+            admin_profile = None
+
+        if admin_profile is None:
+            return Response({"is_admin": False})
+
+        if not admin_profile.is_active:
             return Response(
-                {"detail": "Incorrect administrator username or password."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if not user.is_staff:
-            return Response(
-                {"detail": "This account is not an administrator account."},
+                {"detail": "This administrator account is inactive."},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        token, _ = Token.objects.get_or_create(user=user)
-        return Response({"token": token.key, "is_admin": True})
 
+        return Response({
+            "is_admin": True,
+            "role": admin_profile.role,
+        })
 
 
 class ProductViewSet(viewsets.ModelViewSet):
@@ -671,8 +710,6 @@ class ProductViewSet(viewsets.ModelViewSet):
             "images"
         )
 
-        if user.is_staff:
-            return queryset
         if not user.is_authenticated:
             return queryset.none()
 
@@ -697,13 +734,6 @@ class ProductViewSet(viewsets.ModelViewSet):
             )
         ).distinct()
 
-        print("USER:", user)
-        print("USER SCHOOL:", user_school)
-        print(
-            "RESULT PRODUCTS:",
-            list(filtered.values_list("name", flat=True))
-        )
-
         return filtered
 
     def _get_business_for_write(self):
@@ -725,21 +755,63 @@ class ProductViewSet(viewsets.ModelViewSet):
         self._get_business_for_write()
         return super().create(request, *args, **kwargs)
 
+
     def perform_create(self, serializer):
         business = self._get_business_for_write()
 
         images = self.request.FILES.getlist("images")
-        if not images:
-            raise ValidationError({"images": "Add at least one listing photo."})
-        if len(images) > 5:
-            raise ValidationError({"images": "A listing can have up to 5 photos."})
-        if any(image.size > 2 * 1024 * 1024 for image in images):
-            raise ValidationError({"images": "Each photo must be under 2 MB."})
 
-        with transaction.atomic():
-            product = serializer.save(business=business)
-            for image in images:
-                ListingImage.objects.create(product=product, image=image)
+        if not images:
+            raise ValidationError({
+                "images": "Add at least one listing photo."
+            })
+
+        if len(images) > 5:
+            raise ValidationError({
+                "images": "A listing can have up to 5 photos."
+            })
+
+        if any(image.size > 2 * 1024 * 1024 for image in images):
+            raise ValidationError({
+                "images": "Each photo must be under 2 MB."
+            })
+
+        created_files = []
+
+        try:
+            with transaction.atomic():
+                product = serializer.save(business=business)
+
+                for image in images:
+                    listing_image = ListingImage.objects.create(
+                        product=product,
+                        image=image,
+                    )
+
+                    created_files.append((
+                        listing_image.image.storage,
+                        listing_image.image.name,
+                    ))
+
+        except Exception:
+            # Database rollback does not automatically delete storage files.
+            # Remove only files created by this operation that are no
+            # longer referenced by a ListingImage record.
+            for storage, image_name in created_files:
+                try:
+                    still_referenced = ListingImage.objects.filter(
+                        image=image_name
+                    ).exists()
+
+                    if not still_referenced:
+                        storage.delete(image_name)
+
+                except Exception:
+                    # Do not hide the original exception.
+                    pass
+
+            raise
+
 
     def retrieve(self, request, *args, **kwargs):
         product = self.get_object()
@@ -754,7 +826,6 @@ class ProductViewSet(viewsets.ModelViewSet):
         return Response(serializer.data)
 
     def get_permissions(self):
-        print("CURRENT ACTION:", self.action)
 
         if self.action == "favorite":
             print("FAVORITE PERMISSION SELECTED")
@@ -823,40 +894,87 @@ class ProductViewSet(viewsets.ModelViewSet):
         )
 
 
+
 class ListingImageViewSet(viewsets.ModelViewSet):
 
     serializer_class = ListingImageSerializer
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        return ListingImage.objects.filter(product__business__user=self.request.user)
-       # return ListingImage.objects.all()
+        return ListingImage.objects.filter(
+            product__business__user=self.request.user
+        )
 
     def perform_create(self, serializer):
-
         product_id = self.request.data.get("product")
 
         if not product_id:
-            raise ValidationError(
-                "Product is required."
-            )
+            raise ValidationError({
+                "product": "A product ID is required."
+            })
 
-        product = get_object_or_404(
-            Product,
-            id=product_id
-        )
+        # Check that the requested product exists.
+        product = Product.objects.filter(pk=product_id).first()
 
-        if product.business.user != self.request.user:
+        if product is None:
+            raise ValidationError({
+                "product": "The requested product does not exist."
+            })
+
+        # Only the product owner may upload its images.
+        if product.business.user_id != self.request.user.id:
             raise PermissionDenied(
-                "You cannot upload images to this listing."
+                "You cannot upload images to another user's product."
             )
 
-        if product.images.count() >= 5:
-            raise ValidationError(
-                "Maximum 5 images allowed."
+        if product.business.is_suspended:
+            raise PermissionDenied(
+                "Your business profile is suspended."
             )
 
-        serializer.save(product=product)
+        # Lock the product while checking the image limit and uploading.
+        created_file = None
+
+        try:
+            with transaction.atomic():
+                product = (
+                    Product.objects
+                    .select_for_update()
+                    .get(pk=product.pk)
+                )
+
+                if product.images.count() >= 5:
+                    raise ValidationError({
+                        "images": "A product can have up to 5 images."
+                    })
+
+                listing_image = serializer.save(product=product)
+
+                created_file = (
+                    listing_image.image.storage,
+                    listing_image.image.name,
+                )
+
+        except Exception:
+            # The transaction has rolled back. Remove the uploaded file
+            # only if no database record still references it.
+            if created_file:
+                storage, image_name = created_file
+
+                try:
+                    still_referenced = ListingImage.objects.filter(
+                        image=image_name
+                    ).exists()
+
+                    if not still_referenced:
+                        storage.delete(image_name)
+
+                except Exception:
+                    # Preserve the original exception.
+                    pass
+
+            raise
+
 
 
 
@@ -868,7 +986,7 @@ class SchoolViewSet(ModelViewSet):
     def get_permissions(self):
         if self.request.method in ["GET", "HEAD", "OPTIONS"]:
             return [AllowAny()]
-        return [IsAdminUser()]
+        return [IsBluuBaseSuperAdmin()]
 
 
 class CampusLocationViewSet(viewsets.ReadOnlyModelViewSet):
@@ -1443,7 +1561,7 @@ class NotificationViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in ["list", "retrieve", "partial_update"]:
             return [IsAuthenticated()]
-        return [IsAdminUser()]
+        return [IsBluuBaseAdmin()]
 
     def perform_update(self, serializer):
         serializer.save()
@@ -1632,8 +1750,250 @@ class AppVisitView(APIView):
         return Response({"recorded": True}, status=status.HTTP_201_CREATED)
 
 
+
+class AdminManagementViewSet(viewsets.ModelViewSet):
+    """
+    Super Admin-only management of BluuBase administrator accounts.
+    """
+
+    serializer_class = AdminProfileManagementSerializer
+    permission_classes = [IsBluuBaseSuperAdmin]
+    http_method_names = ["get", "post", "put", "patch", "delete", "head", "options"]
+
+    def get_queryset(self):
+        return (
+            AdminProfile.objects
+            .select_related("user", "created_by")
+            .prefetch_related("schools")
+            .order_by("-created_at", "-id")
+        )
+
+    def create(self, request, *args, **kwargs):
+        with transaction.atomic():
+            # Serialize admin creation against concurrent last-admin changes.
+            self._active_super_admin_ids()
+            return super().create(request, *args, **kwargs)
+
+    def _active_super_admin_ids(self):
+        return list(
+            AdminProfile.objects
+            .select_for_update()
+            .filter(
+                role=AdminProfile.SUPER_ADMIN,
+                is_active=True,
+                user__is_active=True,
+            )
+            .order_by("id")
+            .values_list("id", flat=True)
+        )
+
+    def _prevent_removing_last_active_super_admin(
+        self,
+        instance,
+        new_role,
+        new_is_active,
+    ):
+        currently_active_super_admin = (
+            instance.role == AdminProfile.SUPER_ADMIN
+            and instance.is_active
+            and instance.user.is_active
+        )
+
+        will_remain_active_super_admin = (
+            new_role == AdminProfile.SUPER_ADMIN
+            and new_is_active
+        )
+
+        if (
+            currently_active_super_admin
+            and not will_remain_active_super_admin
+        ):
+            active_ids = self._active_super_admin_ids()
+            if len(active_ids) <= 1:
+                raise ValidationError(
+                    "You cannot deactivate, demote, or remove the last active Super Admin."
+                )
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="transfer-super-admin",
+    )
+    def transfer_super_admin(self, request, *args, **kwargs):
+        """
+        Atomically transfer the active Super Admin role to an
+        existing, inactive Super Admin profile.
+        """
+        with transaction.atomic():
+            # Lock the current active Super Admin first.
+            self._active_super_admin_ids()
+
+            # Re-check the requester after acquiring the lock.
+            # Initial DRF permission checks may have happened before
+            # another concurrent transfer completed.
+            try:
+                current_profile = (
+                    AdminProfile.objects
+                    .select_for_update()
+                    .select_related("user")
+                    .get(user_id=request.user.id)
+                )
+            except AdminProfile.DoesNotExist:
+                raise PermissionDenied(
+                    "Your administrator account is no longer active."
+                )
+
+            if (
+                not current_profile.is_active
+                or current_profile.role != AdminProfile.SUPER_ADMIN
+                or not current_profile.user.is_active
+            ):
+                raise PermissionDenied(
+                    "Only the current active Super Admin can transfer this role."
+                )
+
+            # Lock the requested target profile.
+            target_profile = self.get_object()
+            target_profile = (
+                AdminProfile.objects
+                .select_for_update()
+                .select_related("user")
+                .get(pk=target_profile.pk)
+            )
+
+            if target_profile.pk == current_profile.pk:
+                raise ValidationError(
+                    "You cannot transfer the Super Admin role to yourself."
+                )
+
+            if target_profile.role != AdminProfile.SUPER_ADMIN:
+                raise ValidationError(
+                    "The target account must already have the Super Admin role."
+                )
+
+            if target_profile.is_active:
+                raise ValidationError(
+                    "The target Super Admin profile is already active."
+                )
+
+            if not target_profile.user.is_active:
+                raise ValidationError(
+                    "The target user account is inactive."
+                )
+
+            if target_profile.schools.exists():
+                raise ValidationError(
+                    "A Super Admin cannot have school assignments."
+                )
+
+            # Deactivate first to satisfy the database's unique
+            # active-Super-Admin constraint.
+            current_profile.is_active = False
+            current_profile.save(update_fields=["is_active", "updated_at"])
+
+            target_profile.is_active = True
+            target_profile.save(update_fields=["is_active", "updated_at"])
+
+            return Response({
+                "detail": "Super Admin role transferred successfully.",
+                "previous_super_admin_id": current_profile.id,
+                "new_super_admin_id": target_profile.id,
+            }, status=status.HTTP_200_OK)
+
+
+    def update(self, request, *args, **kwargs):
+        partial = kwargs.pop("partial", False)
+
+        with transaction.atomic():
+            # Lock active Super Admins first, in a consistent order.
+            # This serializes competing changes to the last-admin safeguard.
+            self._active_super_admin_ids()
+
+            instance = self.get_object()
+            instance = (
+                AdminProfile.objects
+                .select_for_update()
+                .select_related("user")
+                .get(pk=instance.pk)
+            )
+
+            serializer = self.get_serializer(
+                instance,
+                data=request.data,
+                partial=partial,
+            )
+            serializer.is_valid(raise_exception=True)
+
+            new_role = serializer.validated_data.get(
+                "role",
+                instance.role,
+            )
+            new_is_active = serializer.validated_data.get(
+                "is_active",
+                instance.is_active,
+            )
+
+            if instance.user_id == request.user.id:
+                if (
+                    new_role != instance.role
+                    or not new_is_active
+                ):
+                    raise ValidationError(
+                        "You cannot demote or deactivate your own administrator account."
+                    )
+
+            self._prevent_removing_last_active_super_admin(
+                instance,
+                new_role,
+                new_is_active,
+            )
+
+            self.perform_update(serializer)
+
+        return Response(serializer.data)
+
+    def partial_update(self, request, *args, **kwargs):
+        kwargs["partial"] = True
+        return self.update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        with transaction.atomic():
+            # Lock active Super Admins first, in a consistent order.
+            # This serializes competing changes to the last-admin safeguard.
+            self._active_super_admin_ids()
+
+            instance = self.get_object()
+            instance = (
+                AdminProfile.objects
+                .select_for_update()
+                .select_related("user")
+                .get(pk=instance.pk)
+            )
+
+            if instance.user_id == request.user.id:
+                raise ValidationError(
+                    "You cannot delete your own administrator account."
+                )
+
+            if (
+                instance.role == AdminProfile.SUPER_ADMIN
+                and instance.is_active
+                and instance.user.is_active
+            ):
+                active_ids = self._active_super_admin_ids()
+                if len(active_ids) <= 1:
+                    raise ValidationError(
+                        "You cannot delete the last active Super Admin."
+                    )
+
+            # AdminProfile.user uses CASCADE, so this removes both records.
+            instance.user.delete()
+
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class AdminAnalyticsView(APIView):
-    permission_classes = [IsAdminUser]
+    permission_classes = [IsBluuBaseSuperAdmin]
 
     def get(self, request):
         today = timezone.localdate()
@@ -1657,22 +2017,52 @@ class AdminAnalyticsView(APIView):
                 for offset in range(30)
             ]
 
-        categories = Category.objects.annotate(
-            business_count=Count("businessprofile")
-        ).order_by("name")
+        schools = list(School.objects.order_by("name").values("id", "name"))
+        school_id = request.query_params.get("school")
+        if school_id is not None:
+            try:
+                school_id = int(school_id)
+            except (TypeError, ValueError):
+                return Response({"detail": "Invalid school."}, status=400)
+            if not any(school["id"] == school_id for school in schools):
+                return Response({"detail": "School not found."}, status=404)
 
+        regular_users = User.objects.filter(
+            is_staff=False,
+            is_superuser=False,
+            admin_profile__isnull=True,
+        )
+        businesses = BusinessProfile.objects.all()
+        visits = AppVisit.objects.all()
+        reports = Report.objects.all()
+        if school_id is not None:
+            regular_users = regular_users.filter(userprofile__school_id=school_id)
+            businesses = businesses.filter(school_id=school_id)
+            visits = visits.filter(user__userprofile__school_id=school_id)
+            reports = reports.filter(
+                Q(business__school_id=school_id) |
+                Q(product__business__school_id=school_id)
+            )
+
+        categories = businesses.values("category__name").annotate(
+            count=Count("id")
+        ).order_by("category__name")
+        visits_daily = daily_counts(visits, "visited_at")
+        pending = reports.filter(review_status=Report.PENDING)
         return Response({
-            "total_users": User.objects.filter(
-                is_staff=False, is_superuser=False
-            ).count(),
-            "total_business_profiles": BusinessProfile.objects.count(),
-            "users_registered_daily": daily_counts(
-                User.objects.filter(is_staff=False, is_superuser=False), "date_joined"
-            ),
-            "app_visits_daily": daily_counts(AppVisit.objects.all(), "visited_at"),
+            "schools": schools,
+            "selected_school_id": school_id,
+            "total_users": regular_users.count(),
+            "total_business_profiles": businesses.count(),
+            "app_visits_today": visits_daily[-1]["count"],
+            "pending_reports": pending.count(),
+            "pending_product_reports": pending.filter(report_type=Report.PRODUCT).count(),
+            "pending_business_reports": pending.filter(report_type=Report.BUSINESS).count(),
+            "users_registered_daily": daily_counts(regular_users, "date_joined"),
+            "app_visits_daily": visits_daily,
             "business_profiles_by_category": [
-                {"category": category.name, "count": category.business_count}
-                for category in categories
+                {"category": row["category__name"], "count": row["count"]}
+                for row in categories
             ],
         })
 
@@ -1746,6 +2136,394 @@ class RecentlyViewedBusinessesView(APIView):
             for visit in visits
         ])
 
+
+class BusinessModerationViewSet(viewsets.GenericViewSet):
+    """
+    Admin-only business moderation.
+
+    Super Admins can moderate every school.
+    School Admins can moderate only their assigned schools.
+    """
+
+    permission_classes = [IsBluuBaseAdmin]
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        queryset = BusinessProfile.objects.select_related(
+            "user",
+            "school",
+            "category",
+        ).order_by("-id")
+
+        profile = get_active_admin_profile(self.request.user)
+
+        if profile is None:
+            return queryset.none()
+
+        if profile.role == AdminProfile.SUPER_ADMIN:
+            return queryset
+
+        if profile.role == AdminProfile.SCHOOL_ADMIN:
+            return queryset.filter(school__in=profile.schools.all())
+
+        return queryset.none()
+
+    def _required_reason(self, request, field_name):
+        reason = request.data.get(field_name)
+
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValidationError({
+                field_name: "A reason is required."
+            })
+
+        reason = reason.strip()
+
+        if len(reason) > 5000:
+            raise ValidationError({
+                field_name: "The reason cannot exceed 5000 characters."
+            })
+
+        return reason
+
+    def _business_data(self, business):
+        active_suspension = (
+            BusinessSuspension.objects
+            .filter(
+                business=business,
+                unsuspended_at__isnull=True,
+            )
+            .select_related("suspended_by")
+            .first()
+        )
+
+        pending_reports = Report.objects.filter(
+            Q(business=business) | Q(product__business=business),
+            review_status=Report.PENDING,
+        )
+
+        return {
+            "id": business.id,
+            "name": business.name,
+            "school": business.school.name if business.school else None,
+            "owner_username": business.user.username,
+            "is_suspended": business.is_suspended,
+            "pending_report_count": pending_reports.count(),
+            "critical_report_count": pending_reports.filter(
+                priority=Report.PRIORITY_CRITICAL,
+            ).count(),
+            "active_suspension": (
+                {
+                    "id": active_suspension.id,
+                    "reason": active_suspension.reason,
+                    "suspended_at": active_suspension.suspended_at,
+                    "suspended_by": (
+                        active_suspension.suspended_by.username
+                        if active_suspension.suspended_by else None
+                    ),
+                }
+                if active_suspension else None
+            ),
+        }
+
+    def list(self, request):
+        businesses = self.get_queryset()
+
+        data = [
+            self._business_data(business)
+            for business in businesses
+        ]
+
+        return Response(data)
+
+    def retrieve(self, request, pk=None):
+        business = self.get_object()
+        data = self._business_data(business)
+
+        history = (
+            BusinessSuspension.objects
+            .filter(business=business)
+            .select_related("suspended_by", "unsuspended_by")
+        )
+
+        data["suspension_history"] = [
+            {
+                "id": record.id,
+                "reason": record.reason,
+                "suspended_at": record.suspended_at,
+                "suspended_by": (
+                    record.suspended_by.username
+                    if record.suspended_by else None
+                ),
+                "unsuspended_at": record.unsuspended_at,
+                "unsuspended_by": (
+                    record.unsuspended_by.username
+                    if record.unsuspended_by else None
+                ),
+                "unsuspension_reason": record.unsuspension_reason,
+            }
+            for record in history
+        ]
+
+        return Response(data)
+
+    @action(detail=True, methods=["post"], url_path="suspend")
+    def suspend(self, request, pk=None):
+        reason = self._required_reason(request, "reason")
+
+        # get_object() enforces the admin's school scope before locking.
+        business = self.get_object()
+
+        with transaction.atomic():
+            business = (
+                self.get_queryset()
+                .select_for_update()
+                .get(pk=business.pk)
+            )
+
+            active_suspension = (
+                BusinessSuspension.objects
+                .select_for_update()
+                .filter(
+                    business=business,
+                    unsuspended_at__isnull=True,
+                )
+                .first()
+            )
+
+            if business.is_suspended and active_suspension is not None:
+                return Response({
+                    "detail": "This business is already suspended.",
+                    "business_id": business.id,
+                    "is_suspended": True,
+                    "suspension_id": active_suspension.id,
+                    "already_suspended": True,
+                })
+
+            # Repair an inconsistent state if a business is suspended
+            # but has no active audit record.
+            business.is_suspended = True
+            business.save(update_fields=["is_suspended"])
+
+            if active_suspension is None:
+                active_suspension = BusinessSuspension.objects.create(
+                    business=business,
+                    business_name=business.name,
+                    school=business.school,
+                    school_name=(
+                        business.school.name if business.school else ""
+                    ),
+                    suspended_by=request.user,
+                    reason=reason,
+                )
+
+            related_reports = Report.objects.filter(
+                Q(business=business) | Q(product__business=business)
+            )
+
+            pending_reports_actioned = related_reports.filter(
+                review_status=Report.PENDING,
+            ).count()
+
+            pending_reporter_ids = list(
+                related_reports.filter(
+                    review_status=Report.PENDING,
+                ).values_list("reporter_id", flat=True).distinct()
+            )
+
+            # Only pending reports change status. Reviewed and dismissed
+            # reports remain untouched as part of the moderation history.
+            related_reports.filter(
+                review_status=Report.PENDING,
+            ).update(
+                review_status=Report.ACTION_TAKEN,
+                reviewed_at=timezone.now(),
+                reviewed_by=request.user,
+            )
+
+            owner_message_sent = _send_inbox_message(
+                request.user,
+                business.user,
+                (
+                    f'Your business profile "{business.name}" has been '
+                    "suspended following an administrator review. "
+                    f"Reason: {reason} "
+                    "Your user account remains active. You may contact "
+                    "the BluuBase team if you believe this decision "
+                    "was made in error."
+                ),
+            )
+
+            reporters_notified = 0
+            reporters = User.objects.filter(
+                id__in=pending_reporter_ids,
+            ).exclude(id=request.user.id)
+
+            for reporter in reporters:
+                if _send_inbox_message(
+                    request.user,
+                    reporter,
+                    (
+                        f"We have investigated your report concerning "
+                        f"{business.name} and taken moderation action. "
+                        "Thank you for helping keep BluuBase safe."
+                    ),
+                ):
+                    reporters_notified += 1
+
+        return Response({
+            "detail": "Business profile suspended.",
+            "business_id": business.id,
+            "is_suspended": True,
+            "suspension_id": active_suspension.id,
+            "owner_message_sent": owner_message_sent,
+            "reporters_notified": reporters_notified,
+            "pending_reports_actioned": pending_reports_actioned,
+        })
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="reconcile-suspension",
+    )
+    def reconcile_suspension(self, request, pk=None):
+        profile = get_active_admin_profile(request.user)
+
+        if (
+            profile is None
+            or profile.role != AdminProfile.SUPER_ADMIN
+        ):
+            return Response(
+                {"detail": "Only the Super Admin can reconcile suspension history."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        note = self._required_reason(
+            request,
+            "reconciliation_note",
+        )
+
+        business = self.get_object()
+
+        with transaction.atomic():
+            business = (
+                self.get_queryset()
+                .select_for_update()
+                .get(pk=business.pk)
+            )
+
+            if not business.is_suspended:
+                raise ValidationError({
+                    "detail": "Only suspended businesses can have their history reconciled."
+                })
+
+            active_suspension = BusinessSuspension.objects.filter(
+                business=business,
+                unsuspended_at__isnull=True,
+            ).exists()
+
+            if active_suspension:
+                raise ValidationError({
+                    "detail": "An active suspension audit record already exists."
+                })
+
+            suspension = BusinessSuspension.objects.create(
+                business=business,
+                business_name=business.name,
+                school=business.school,
+                school_name=(
+                    business.school.name if business.school else ""
+                ),
+                suspended_by=None,
+                suspended_at=None,
+                reason="",
+                is_reconciled=True,
+                reconciled_at=timezone.now(),
+                reconciled_by=request.user,
+                reconciliation_note=note,
+            )
+
+        return Response({
+            "detail": "Historical suspension record reconciled.",
+            "business_id": business.id,
+            "suspension_id": suspension.id,
+            "is_reconciled": True,
+        })
+
+
+    @action(detail=True, methods=["post"], url_path="unsuspend")
+    def unsuspend(self, request, pk=None):
+        reason = self._required_reason(
+            request,
+            "unsuspension_reason",
+        )
+
+        business = self.get_object()
+
+        with transaction.atomic():
+            business = (
+                self.get_queryset()
+                .select_for_update()
+                .get(pk=business.pk)
+            )
+
+            active_suspension = (
+                BusinessSuspension.objects
+                .select_for_update()
+                .filter(
+                    business=business,
+                    unsuspended_at__isnull=True,
+                )
+                .first()
+            )
+
+            if not business.is_suspended:
+                return Response({
+                    "detail": "This business is not suspended.",
+                    "business_id": business.id,
+                    "is_suspended": False,
+                })
+
+            if active_suspension is None:
+                raise ValidationError({
+                    "detail": (
+                        "No active suspension audit record exists. "
+                        "The suspension history must be reconciled "
+                        "before this business can be unsuspended."
+                    )
+                })
+
+            active_suspension.unsuspended_by = request.user
+            active_suspension.unsuspended_at = timezone.now()
+            active_suspension.unsuspension_reason = reason
+            active_suspension.save(update_fields=[
+                "unsuspended_by",
+                "unsuspended_at",
+                "unsuspension_reason",
+            ])
+
+            business.is_suspended = False
+            business.save(update_fields=["is_suspended"])
+
+            owner_message_sent = _send_inbox_message(
+                request.user,
+                business.user,
+                (
+                    f'Your business profile "{business.name}" has been '
+                    "unsuspended following an administrator review. "
+                    f"Reason: {reason} "
+                    "Your business profile is available to customers again."
+                ),
+            )
+
+        return Response({
+            "detail": "Business profile unsuspended.",
+            "business_id": business.id,
+            "is_suspended": False,
+            "suspension_id": active_suspension.id,
+            "owner_message_sent": owner_message_sent,
+        })
+
+
 class ReportViewSet(viewsets.ModelViewSet):
     serializer_class = ReportSerializer
     pagination_class = None
@@ -1761,41 +2539,144 @@ class ReportViewSet(viewsets.ModelViewSet):
             "product__business__user",
             "product__business__school",
         ).order_by("-created_at")
-        if self.request.user.is_staff:
+
+        profile = get_active_admin_profile(self.request.user)
+
+        if profile is None:
+            return queryset.none()
+
+        if profile.role == AdminProfile.SUPER_ADMIN:
             return queryset
+
+        if profile.role == AdminProfile.SCHOOL_ADMIN:
+            assigned_schools = profile.schools.all()
+
+            return queryset.filter(
+                Q(business__school__in=assigned_schools)
+                | Q(product__business__school__in=assigned_schools)
+            ).distinct()
+
         return queryset.none()
 
     def get_permissions(self):
         if self.action == "create":
             return [IsAuthenticated()]
-        return [IsAdminUser()]
+
+        return [IsBluuBaseAdmin()]
 
     def perform_create(self, serializer):
-        with transaction.atomic():
-            report = serializer.save(reporter=self.request.user)
-            admin_sender = User.objects.filter(
-                is_staff=True
-            ).exclude(
-                id=self.request.user.id
-            ).order_by("id").first()
-            if admin_sender is not None:
+        try:
+            with transaction.atomic():
+                report = serializer.save(reporter=self.request.user)
+
                 reported_item = (
                     f'listing “{report.product.name}”'
                     if report.product_id
                     else f'business “{report.business.name}”'
                 )
-                _send_inbox_message(
-                    admin_sender,
-                    self.request.user,
-                    f"Thank you for reporting {reported_item}. The BluuBase "
-                    "team has received your report and will investigate it.",
+
+                reported_business = (
+                    report.business
+                    if report.business_id
+                    else report.product.business
                 )
+                school_id = reported_business.school_id
+
+                admin_profiles = AdminProfile.objects.filter(
+                    is_active=True,
+                    user__is_active=True,
+                ).exclude(
+                    user_id=report.reporter_id
+                )
+
+                if school_id is None:
+                    admin_profiles = admin_profiles.filter(
+                        role=AdminProfile.SUPER_ADMIN
+                    )
+                else:
+                    admin_profiles = admin_profiles.filter(
+                        Q(role=AdminProfile.SUPER_ADMIN)
+                        | Q(
+                            role=AdminProfile.SCHOOL_ADMIN,
+                            schools__id=school_id,
+                        )
+                    )
+
+                admin_profiles = list(
+                    admin_profiles.select_related("user")
+                    .distinct()
+                    .order_by("id")
+                )
+
+                for admin_profile in admin_profiles:
+                    create_notification(
+                        recipient=admin_profile.user,
+                        sender=report.reporter,
+                        notification_type=Notification.REPORT,
+                        message=(
+                            f"New report submitted for {reported_item}. "
+                            "Review it in the admin dashboard."
+                        ),
+                    )
+
+                acknowledgement_admin = next(
+                    (
+                        profile
+                        for profile in admin_profiles
+                        if profile.role == AdminProfile.SUPER_ADMIN
+                    ),
+                    admin_profiles[0] if admin_profiles else None,
+                )
+
+                if acknowledgement_admin is not None:
+                    _send_inbox_message(
+                        acknowledgement_admin.user,
+                        report.reporter,
+                        f"Thank you for reporting {reported_item}. The BluuBase "
+                        "team has received your report and will investigate it.",
+                    )
+
+        except IntegrityError as error:
+            cause = error.__cause__
+            constraint_name = getattr(
+                getattr(cause, "diag", None),
+                "constraint_name",
+                None,
+            )
+
+            duplicate_constraints = {
+                "unique_pending_product_report_per_user",
+                "unique_pending_business_report_per_user",
+            }
+
+            is_duplicate_report = (
+                constraint_name in duplicate_constraints
+            )
+
+            if connection.vendor == "sqlite":
+                is_duplicate_report = is_duplicate_report or str(error) in {
+                    (
+                        "UNIQUE constraint failed: "
+                        "users_report.reporter_id, users_report.product_id"
+                    ),
+                    (
+                        "UNIQUE constraint failed: "
+                        "users_report.reporter_id, users_report.business_id"
+                    ),
+                }
+
+            if is_duplicate_report:
+                raise ValidationError({
+                    "detail": "You already have a pending report for this item."
+                })
+
+            raise
+
+
 
     @action(detail=True, methods=["post"], url_path="review")
     def review(self, request, pk=None):
         report = self.get_object()
-        if report.review_status != Report.PENDING:
-            raise ValidationError({"detail": "This report has already been reviewed."})
         outcome = request.data.get("outcome")
         if outcome not in (Report.REVIEWED, Report.DISMISSED):
             raise ValidationError({
@@ -1805,6 +2686,17 @@ class ReportViewSet(viewsets.ModelViewSet):
         reporter_notified = False
         owner_notified = False
         with transaction.atomic():
+            report = (
+                self.get_queryset()
+                .select_for_update()
+                .get(pk=report.pk)
+            )
+
+            if report.review_status != Report.PENDING:
+                raise ValidationError({
+                    "detail": "This report has already been reviewed."
+                })
+
             report.review_status = outcome
             report.reviewed_at = timezone.now()
             report.reviewed_by = request.user
@@ -1857,58 +2749,121 @@ class ReportViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="suspend-business")
     def suspend_business(self, request, pk=None):
         report = self.get_object()
+
         business = report.business
         if business is None and report.product_id:
             business = report.product.business
-        if business is None:
-            raise ValidationError("This report is not linked to a business.")
 
-        if business.is_suspended:
-            return Response({
-                "detail": "This business profile is already suspended.",
-                "business_id": business.id,
-                "is_suspended": True,
-                "message_sent": False,
+        if business is None:
+            raise ValidationError({
+                "detail": "This report is not linked to a business."
             })
 
-        owner = business.user
-        message_sent = False
+        reason = request.data.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValidationError({
+                "reason": "A reason is required."
+            })
+
+        reason = reason.strip()
+        if len(reason) > 5000:
+            raise ValidationError({
+                "reason": "The reason cannot exceed 5000 characters."
+            })
+
+        owner_message_sent = False
         reporters_notified = 0
+        pending_reports_actioned = 0
+
         with transaction.atomic():
+            business = BusinessProfile.objects.select_for_update().get(
+                pk=business.pk
+            )
+
+            active_suspension = (
+                BusinessSuspension.objects
+                .select_for_update()
+                .filter(
+                    business=business,
+                    unsuspended_at__isnull=True,
+                )
+                .first()
+            )
+
+            if business.is_suspended and active_suspension is not None:
+                return Response({
+                    "detail": "This business profile is already suspended.",
+                    "business_id": business.id,
+                    "is_suspended": True,
+                    "suspension_id": active_suspension.id,
+                    "already_suspended": True,
+                })
+
             business.is_suspended = True
             business.save(update_fields=["is_suspended"])
 
-            Report.objects.filter(
-                Q(business=business) | Q(product__business=business),
+            if active_suspension is None:
+                active_suspension = BusinessSuspension.objects.create(
+                    business=business,
+                    business_name=business.name,
+                    school=business.school,
+                    school_name=(
+                        business.school.name if business.school else ""
+                    ),
+                    suspended_by=request.user,
+                    reason=reason,
+                )
+
+            related_reports = Report.objects.filter(
+                Q(business=business) | Q(product__business=business)
+            )
+
+            pending_reports = related_reports.filter(
                 review_status=Report.PENDING,
-            ).update(
+            )
+
+            pending_reports_actioned = pending_reports.count()
+
+            pending_reporter_ids = list(
+                pending_reports.values_list(
+                    "reporter_id",
+                    flat=True,
+                ).distinct()
+            )
+
+            pending_reports.update(
                 review_status=Report.ACTION_TAKEN,
                 reviewed_at=timezone.now(),
                 reviewed_by=request.user,
             )
 
-            message_sent = _send_inbox_message(
-                request.user,
-                owner,
-                f'Your business profile “{business.name}” has been '
-                "suspended after an administrator review. This action "
-                "applies to your business profile only; your user account "
-                "remains active. Please contact the BluuBase team if you "
-                "need help.",
-            )
+            if business.user_id != request.user.id:
+                owner_message_sent = _send_inbox_message(
+                    request.user,
+                    business.user,
+                    (
+                        f'Your business profile "{business.name}" has been '
+                        "suspended following an administrator review. "
+                        f"Reason: {reason} "
+                        "Your user account remains active. You may contact "
+                        "the BluuBase team if you believe this decision "
+                        "was made in error."
+                    ),
+                )
 
-            reporter_ids = Report.objects.filter(
-                Q(business=business) | Q(product__business=business)
-            ).values_list("reporter_id", flat=True).distinct()
-            reporters = User.objects.filter(id__in=reporter_ids).exclude(
-                id=request.user.id
-            )
+            reporters = User.objects.filter(
+                id__in=pending_reporter_ids,
+            ).exclude(id=request.user.id)
+
             for reporter in reporters:
                 if _send_inbox_message(
                     request.user,
                     reporter,
-                    f"Thank you for reporting {business.name}. We investigated "
-                    "the report and suspended the business profile.",
+                    (
+                        f"We investigated your report concerning "
+                        f"{business.name} and took moderation action. "
+                        "Thank you for helping keep BluuBase safe."
+                    ),
                 ):
                     reporters_notified += 1
 
@@ -1916,41 +2871,100 @@ class ReportViewSet(viewsets.ModelViewSet):
             "detail": "Business profile suspended.",
             "business_id": business.id,
             "is_suspended": True,
-            "message_sent": message_sent,
+            "suspension_id": active_suspension.id,
+            "owner_message_sent": owner_message_sent,
             "reporters_notified": reporters_notified,
+            "pending_reports_actioned": pending_reports_actioned,
         })
 
     @action(detail=True, methods=["post"], url_path="unsuspend-business")
     def unsuspend_business(self, request, pk=None):
         report = self.get_object()
+
         business = report.business
         if business is None and report.product_id:
             business = report.product.business
-        if business is None:
-            raise ValidationError("This report is not linked to a business.")
 
-        if not business.is_suspended:
-            return Response({
-                "detail": "This business profile is not suspended.",
-                "business_id": business.id,
-                "is_suspended": False,
-                "message_sent": False,
+        if business is None:
+            raise ValidationError({
+                "detail": "This report is not linked to a business."
+            })
+
+        reason = request.data.get("unsuspension_reason")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValidationError({
+                "unsuspension_reason": "A reason is required."
+            })
+
+        reason = reason.strip()
+        if len(reason) > 5000:
+            raise ValidationError({
+                "unsuspension_reason": (
+                    "The reason cannot exceed 5000 characters."
+                )
             })
 
         with transaction.atomic():
+            business = BusinessProfile.objects.select_for_update().get(
+                pk=business.pk
+            )
+
+            active_suspension = (
+                BusinessSuspension.objects
+                .select_for_update()
+                .filter(
+                    business=business,
+                    unsuspended_at__isnull=True,
+                )
+                .first()
+            )
+
+            if not business.is_suspended:
+                return Response({
+                    "detail": "This business profile is not suspended.",
+                    "business_id": business.id,
+                    "is_suspended": False,
+                })
+
+            if active_suspension is None:
+                raise ValidationError({
+                    "detail": (
+                        "No active suspension audit record exists. "
+                        "The suspension history must be reconciled before "
+                        "this business can be unsuspended."
+                    )
+                })
+
+            active_suspension.unsuspended_by = request.user
+            active_suspension.unsuspended_at = timezone.now()
+            active_suspension.unsuspension_reason = reason
+            active_suspension.save(update_fields=[
+                "unsuspended_by",
+                "unsuspended_at",
+                "unsuspension_reason",
+            ])
+
             business.is_suspended = False
             business.save(update_fields=["is_suspended"])
-            message_sent = _send_inbox_message(
-                request.user,
-                business.user,
-                f'Your business profile “{business.name}” has been '
-                "unsuspended after an administrator review and is available "
-                "to customers again. Your user account was not suspended.",
-            )
+
+            owner_message_sent = False
+            if business.user_id != request.user.id:
+                owner_message_sent = _send_inbox_message(
+                    request.user,
+                    business.user,
+                    (
+                        f'Your business profile "{business.name}" has been '
+                        "unsuspended following an administrator review. "
+                        f"Reason: {reason} "
+                        "Your business profile is available to customers "
+                        "again."
+                    ),
+                )
 
         return Response({
             "detail": "Business profile unsuspended.",
             "business_id": business.id,
             "is_suspended": False,
-            "message_sent": message_sent,
+            "suspension_id": active_suspension.id,
+            "owner_message_sent": owner_message_sent,
         })

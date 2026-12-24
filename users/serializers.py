@@ -1,3 +1,5 @@
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 from .models import BusinessProfile, Product
 from .models import ListingImage
@@ -15,6 +17,7 @@ from .models import (
     CommunityPost,
 )
 from django.db.models import Avg
+from django.db import transaction
 from django.urls import reverse
 from .models import Conversation, Message, ProductView, Report
 
@@ -95,8 +98,37 @@ class BusinessProfileSerializer(serializers.ModelSerializer):
             "location_label",
             "is_owner",
         ]
+        extra_kwargs = {
+            "role": {"validators": []},
+        }
 
     def validate(self, attrs):
+        request = self.context.get("request")
+
+        if self.instance is not None:
+            # The existing business record determines its authoritative school.
+            school = self.instance.school
+
+            try:
+                owner_school_id = request.user.userprofile.school_id
+            except (AttributeError, UserProfile.DoesNotExist):
+                owner_school_id = None
+
+            # Fail closed if the owner's account and business disagree.
+            if owner_school_id != self.instance.school_id:
+                raise serializers.ValidationError({
+                    "campus_location": (
+                        "Your account school does not match this business. "
+                        "Please contact support."
+                    )
+                })
+        else:
+            # During creation, the authenticated owner's school is authoritative.
+            try:
+                school = request.user.userprofile.school if request else None
+            except (AttributeError, UserProfile.DoesNotExist):
+                school = None
+
         location = attrs.get(
             "campus_location",
             self.instance.campus_location if self.instance is not None else None,
@@ -106,34 +138,47 @@ class BusinessProfileSerializer(serializers.ModelSerializer):
             self.instance.location_details if self.instance is not None else "",
         ).strip()
 
-        request = self.context.get("request")
-        try:
-            school = request.user.userprofile.school if request else None
-        except UserProfile.DoesNotExist:
-            school = None
-
         if location is None:
+            attrs["location_details"] = ""
+
             if school is not None and CampusLocation.objects.filter(
                 school=school
             ).exists():
                 raise serializers.ValidationError({
-                    "campus_location": "Choose a location inside your school."
+                    "campus_location": "Choose a location inside your school's campus."
                 })
+
             return attrs
 
         if school is None or location.school_id != school.id:
             raise serializers.ValidationError({
-                "campus_location": "Choose a location inside your selected school."
+                "campus_location": "Choose a location inside your business's school."
             })
 
         if location.is_other and not details:
             raise serializers.ValidationError({
                 "location_details": "Specify the location inside your school campus."
             })
+
         if not location.is_other:
             attrs["location_details"] = ""
+
         return attrs
 
+        if school is None or location.school_id != school.id:
+            raise serializers.ValidationError({
+                "campus_location": "Choose a location inside your business's school."
+            })
+
+        if location.is_other and not details:
+            raise serializers.ValidationError({
+                "location_details": "Specify the location inside your school campus."
+            })
+
+        if not location.is_other:
+            attrs["location_details"] = ""
+
+        return attrs
     def get_is_owner(self, obj):
         request = self.context.get("request")
         return bool(
@@ -612,34 +657,72 @@ class MessageSerializer(serializers.ModelSerializer):
     def get_is_mine(self, obj):
         request = self.context.get("request")
         return bool(request and request.user == obj.sender)
+    
+    def get_fields(self):
+        fields = super().get_fields()
+
+        # A message's conversation and context cannot be changed
+        # after creation. This prevents messages from being moved
+        # into conve rsations the sender does not participate in.
+        if self.instance is not None:
+            for field_name in ("conversation", "product", "reply_to"):
+                fields[field_name].read_only = True
+
+        return fields
 
     def validate(self, attrs):
         text = attrs.get("text", getattr(self.instance, "text", ""))
-        attachment = attrs.get("attachment", getattr(self.instance, "attachment", None))
+        attachment = attrs.get(
+            "attachment",
+            getattr(self.instance, "attachment", None),
+        )
         attachment_type = attrs.get(
             "attachment_type",
             getattr(self.instance, "attachment_type", ""),
         )
+
         if not text.strip() and not attachment:
-            raise serializers.ValidationError("Write a message or attach a photo or video.")
+            raise serializers.ValidationError(
+                "Write a message or attach a photo or video."
+            )
+
         if attachment:
             if attachment.size > 50 * 1024 * 1024:
-                raise serializers.ValidationError({"attachment": "Attachments must be 50 MB or smaller."})
-            extension = attachment.name.rsplit(".", 1)[-1].lower() if "." in attachment.name else ""
-            photo_extensions = {"jpg", "jpeg", "png", "gif", "webp"}
-            video_extensions = {"mp4", "mov", "webm", "m4v"}
-            expected_type = (
-                "photo" if extension in photo_extensions
-                else "video" if extension in video_extensions
-                else None
+                raise serializers.ValidationError({
+                    "attachment": "Attachments must be 50 MB or smaller."
+                })
+
+            extension = (
+                attachment.name.rsplit(".", 1)[-1].lower()
+                if "." in attachment.name
+                else ""
             )
-            if expected_type is None:
-                raise serializers.ValidationError({"attachment": "Choose a supported photo or video file."})
+
+            if extension in MESSAGE_PHOTO_FORMATS:
+                expected_type = "photo"
+            elif extension in MESSAGE_VIDEO_EXTENSIONS:
+                expected_type = "video"
+            else:
+                raise serializers.ValidationError({
+                    "attachment": "Choose a supported photo or video file."
+                })
+
             if attachment_type and attachment_type != expected_type:
-                raise serializers.ValidationError({"attachment_type": "The attachment type does not match the file."})
+                raise serializers.ValidationError({
+                    "attachment_type": "The attachment type does not match the file."
+                })
+
+            # Only inspect the bytes when a new upload is supplied.
+            if "attachment" in attrs:
+                if expected_type == "photo":
+                    validate_message_photo(attachment, extension)
+                else:
+                    validate_message_video(attachment, extension)
+
             attrs["attachment_type"] = expected_type
         else:
             attrs["attachment_type"] = ""
+
         return attrs
 
     class Meta:
@@ -845,6 +928,7 @@ class ReportSerializer(serializers.ModelSerializer):
             "business_name",
             "business_details",
             "reason",
+            "priority",
             "reporter",
             "created_at",
             "review_status",
@@ -854,6 +938,7 @@ class ReportSerializer(serializers.ModelSerializer):
 
         read_only_fields = [
             "id",
+            "priority",
             "created_at",
             "review_status",
             "reviewed_at",
@@ -866,12 +951,10 @@ class ReportSerializer(serializers.ModelSerializer):
             business = obj.product.business
         if business is None:
             return None
-
         logo = business.logo.url if business.logo else None
         request = self.context.get("request")
         if logo and request is not None:
             logo = request.build_absolute_uri(logo)
-
         return {
             "id": business.id,
             "name": business.name,
@@ -889,7 +972,6 @@ class ReportSerializer(serializers.ModelSerializer):
         )
         product = attrs.get("product", getattr(self.instance, "product", None))
         business = attrs.get("business", getattr(self.instance, "business", None))
-
         if report_type == Report.PRODUCT:
             if product is None:
                 raise serializers.ValidationError(
@@ -912,13 +994,259 @@ class ReportSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"report_type": "Choose product or business."}
             )
-
         reason = attrs.get("reason", getattr(self.instance, "reason", ""))
         if not reason.strip():
             raise serializers.ValidationError(
                 {"reason": "Explain why you are reporting this."}
             )
+        # Prevent the same user from having multiple pending
+        # reports for the same product or business.
+        request = self.context.get("request")
+        if (
+            self.instance is None
+            and request is not None
+            and request.user.is_authenticated
+        ):
+            existing_reports = Report.objects.filter(
+                reporter=request.user,
+                review_status=Report.PENDING,
+            )
+            if report_type == Report.PRODUCT:
+                if existing_reports.filter(product=product).exists():
+                    raise serializers.ValidationError({
+                        "product": "You already have a pending report for this product."
+                    })
+            elif report_type == Report.BUSINESS:
+                if existing_reports.filter(business=business).exists():
+                    raise serializers.ValidationError({
+                        "business": "You already have a pending report for this business."
+                    })
+        return attrs
+from .models import AdminProfile, AdminSchoolAssignment
+
+
+
+class AdminProfileManagementSerializer(serializers.ModelSerializer):
+    username = serializers.CharField(source="user.username")
+    email = serializers.EmailField(source="user.email", required=False, allow_blank=True)
+    first_name = serializers.CharField(source="user.first_name", required=False, allow_blank=True)
+    last_name = serializers.CharField(source="user.last_name", required=False, allow_blank=True)
+    password = serializers.CharField(write_only=True, required=False, trim_whitespace=False)
+    school_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        write_only=True,
+        required=False,
+    )
+    school_names = serializers.SerializerMethodField()
+    created_by_username = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AdminProfile
+        fields = [
+            "id",
+            "username",
+            "email",
+            "first_name",
+            "last_name",
+            "password",
+            "role",
+            "is_active",
+            "school_ids",
+            "school_names",
+            "created_by_username",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "school_names",
+            "created_by_username",
+            "created_at",
+            "updated_at",
+        ]
+        extra_kwargs = {
+            "role": {
+                "validators": [],
+            },
+        }
+
+    def get_school_names(self, obj):
+        return list(obj.schools.order_by("name").values_list("name", flat=True))
+
+    def get_created_by_username(self, obj):
+        return obj.created_by.username if obj.created_by else None
+    def to_internal_value(self, data):
+        if isinstance(data, dict) and "is_superuser" in data:
+            raise serializers.ValidationError({
+                "is_superuser": "This field is not permitted."
+            })
+
+        return super().to_internal_value(data)
+    def validate(self, attrs):
+        user_data = attrs.get("user", {})
+        username = user_data.get("username")
+        email = user_data.get("email")
+
+        if username:
+            users = User.objects.filter(username__iexact=username)
+            if self.instance:
+                users = users.exclude(pk=self.instance.user_id)
+            if users.exists():
+                raise serializers.ValidationError({
+                    "username": "This username is already in use."
+                })
+
+        if email:
+            users = User.objects.filter(email__iexact=email)
+            if self.instance:
+                users = users.exclude(pk=self.instance.user_id)
+            if users.exists():
+                raise serializers.ValidationError({
+                    "email": "This email address is already in use."
+                })
+
+        school_ids = attrs.get("school_ids")
+        if school_ids is None:
+            school_ids = (
+                list(self.instance.schools.values_list("id", flat=True))
+                if self.instance else []
+            )
+
+        if len(school_ids) != len(set(school_ids)):
+            raise serializers.ValidationError({
+                "school_ids": "A school cannot be assigned more than once."
+            })
+
+        schools = School.objects.filter(id__in=school_ids)
+        if schools.count() != len(school_ids):
+            raise serializers.ValidationError({
+                "school_ids": "One or more selected schools do not exist."
+            })
+
+        role = attrs.get(
+            "role",
+            self.instance.role if self.instance else None,
+        )
+
+        if role == AdminProfile.SCHOOL_ADMIN and not school_ids:
+            raise serializers.ValidationError({
+                "school_ids": "A School Admin must be assigned at least one school."
+            })
+
+        if role == AdminProfile.SUPER_ADMIN and school_ids:
+            raise serializers.ValidationError({
+                "school_ids": "A Super Admin must not have school restrictions."
+            })
+        is_active = attrs.get(
+            "is_active",
+            self.instance.is_active if self.instance else True,
+        )
+
+        if role == AdminProfile.SUPER_ADMIN and is_active:
+            active_super_admins = AdminProfile.objects.filter(
+                role=AdminProfile.SUPER_ADMIN,
+                is_active=True,
+            )
+
+            if self.instance:
+                active_super_admins = active_super_admins.exclude(
+                    pk=self.instance.pk
+                )
+
+            if active_super_admins.exists():
+                raise serializers.ValidationError({
+                    "role": "An active Super Admin already exists. "
+                            "Create an inactive profile or transfer the role."
+                })
+
+        password = attrs.get("password")
+        if not self.instance and not password:
+            raise serializers.ValidationError({
+                "password": "A password is required when creating an administrator."
+            })
+
+        if password:
+            try:
+                validate_password(password)
+            except DjangoValidationError as exc:
+                raise serializers.ValidationError({
+                    "password": list(exc.messages)
+                })
 
         return attrs
 
- 
+    @transaction.atomic
+    def create(self, validated_data):
+        user_data = validated_data.pop("user", {})
+        password = validated_data.pop("password")
+        school_ids = validated_data.pop("school_ids", [])
+
+        request = self.context.get("request")
+
+        user = User.objects.create_user(
+            username=user_data["username"],
+            email=user_data.get("email", ""),
+            password=password,
+            first_name=user_data.get("first_name", ""),
+            last_name=user_data.get("last_name", ""),
+            is_staff=True,
+            is_superuser=False,
+            is_active=True,
+        )
+
+        profile = AdminProfile.objects.create(
+            user=user,
+            created_by=request.user if request else None,
+            **validated_data,
+        )
+
+        AdminSchoolAssignment.objects.bulk_create([
+            AdminSchoolAssignment(
+                admin_profile=profile,
+                school_id=school_id,
+                assigned_by=request.user if request else None,
+            )
+            for school_id in school_ids
+        ])
+
+        return profile
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        user_data = validated_data.pop("user", {})
+        password = validated_data.pop("password", None)
+        school_ids = validated_data.pop("school_ids", None)
+
+        user = instance.user
+
+        for field in ("username", "email", "first_name", "last_name"):
+            if field in user_data:
+                setattr(user, field, user_data[field])
+
+        if password:
+            user.set_password(password)
+
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+
+        user.is_staff = True
+
+        user.save()
+        instance.save()
+
+        if school_ids is not None:
+            AdminSchoolAssignment.objects.filter(
+                admin_profile=instance
+            ).delete()
+
+            request = self.context.get("request")
+            AdminSchoolAssignment.objects.bulk_create([
+                AdminSchoolAssignment(
+                    admin_profile=instance,
+                    school_id=school_id,
+                    assigned_by=request.user if request else None,
+                )
+                for school_id in school_ids
+            ])
+
+        return instance

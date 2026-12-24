@@ -2,6 +2,7 @@ from django.db import models
 from django.contrib.auth.models import User
 from django.db.models.signals import post_save
 from django.dispatch import receiver
+from django.db.models import Q
 
 
 class Category(models.Model):
@@ -154,9 +155,47 @@ class ListingImage(models.Model):
 
     uploaded_at = models.DateTimeField(auto_now_add=True)
 
+    def save(self, *args, **kwargs):
+        old_image_name = None
+
+        if self.pk:
+            using = kwargs.get("using") or self._state.db or "default"
+
+            old_image_name = (
+                type(self).objects
+                .using(using)
+                .filter(pk=self.pk)
+                .values_list("image", flat=True)
+                .first()
+            )
+
+        # Capture this before super().save(), because Django commits the
+        # uploaded file to storage during the save process.
+        is_new_upload = bool(
+            self.image and not self.image._committed
+        )
+        storage = self.image.storage if self.image else None
+
+        try:
+            return super().save(*args, **kwargs)
+
+        except Exception:
+            new_image_name = self.image.name if self.image else None
+
+            if (
+                is_new_upload
+                and new_image_name
+                and new_image_name != old_image_name
+            ):
+                try:
+                    storage.delete(new_image_name)
+                except Exception:
+                    # Preserve the original database/save exception.
+                    pass
+
+            raise
     def __str__(self):
         return f"image for {self.product.name}"
-
 class Review(models.Model):
     business = models.ForeignKey(
         BusinessProfile,
@@ -515,12 +554,13 @@ class Notification(models.Model):
     FOLLOW = "follow"
     REVIEW = "review"
     MESSAGE = "message"
+    REPORT = "report"
 
     NOTIFICATION_TYPES = [
-        (FAVORITE, "Favorite"),
-        (FOLLOW, "Follow"),
+        (FAVORITE, "Favorite"),(FOLLOW, "Follow"),
         (REVIEW, "Review"),
         (MESSAGE, "Message"),
+        (REPORT, "Report"),
     ]
 
     recipient = models.ForeignKey(
@@ -608,6 +648,21 @@ class Report(models.Model):
 
     reason = models.TextField()
 
+    PRIORITY_NORMAL = "normal"
+    PRIORITY_CRITICAL = "critical"
+
+    PRIORITY_CHOICES = [
+        (PRIORITY_NORMAL, "Normal"),
+        (PRIORITY_CRITICAL, "Critical"),
+    ]
+
+    priority = models.CharField(
+        max_length=10,
+        choices=PRIORITY_CHOICES,
+        default=PRIORITY_CRITICAL,
+        db_index=True,
+    )
+
     review_status = models.CharField(
         max_length=20,
         choices=REVIEW_STATUSES,
@@ -626,9 +681,207 @@ class Report(models.Model):
         auto_now_add=True
     )
 
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["reporter", "product"],
+                condition=Q(
+                    review_status="pending",
+                    product__isnull=False,
+                ),
+                name="unique_pending_product_report_per_user",
+            ),
+            models.UniqueConstraint(
+                fields=["reporter", "business"],
+                condition=Q(
+                    review_status="pending",
+                    business__isnull=False,
+                ),
+                name="unique_pending_business_report_per_user",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(report_type="product", product__isnull=False, business__isnull=True)
+                    | Q(report_type="business", business__isnull=False, product__isnull=True)
+                ),
+                name="report_valid_target",
+            ),
+            models.CheckConstraint(
+                condition=Q(
+                    review_status__in=[
+                        "pending",
+                        "action_taken",
+                        "reviewed",
+                        "dismissed",
+                    ]
+                ),
+                name="report_valid_status",
+            ),
+            models.CheckConstraint(
+                condition=Q(priority__in=["normal", "critical"]),
+                name="report_valid_priority",
+            ),
+        ]
     def __str__(self):
         return f"{self.reporter.username} reported {self.report_type}"
 
+
+class BusinessSuspension(models.Model):
+    """
+    Permanent audit history for administrator-initiated business suspensions.
+    The current suspension state remains on BusinessProfile.is_suspended.
+    """
+
+    business = models.ForeignKey(
+        BusinessProfile,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="suspension_history",
+    )
+    business_name = models.CharField(max_length=255)
+    school = models.ForeignKey(
+        School,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="business_suspension_history",
+    )
+    school_name = models.CharField(max_length=255, blank=True)
+
+    suspended_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="business_suspensions_created",
+    )
+    reason = models.TextField(blank=True)
+    suspended_at = models.DateTimeField(null=True, blank=True)
+
+    is_reconciled = models.BooleanField(default=False)
+    reconciled_at = models.DateTimeField(null=True, blank=True)
+    reconciled_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="business_suspensions_reconciled",
+    )
+    reconciliation_note = models.TextField(blank=True)
+
+    unsuspended_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="business_suspensions_reversed",
+    )
+    unsuspended_at = models.DateTimeField(null=True, blank=True)
+    unsuspension_reason = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["-suspended_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["business"],
+                condition=Q(
+                    business__isnull=False,
+                    unsuspended_at__isnull=True,
+                ),
+                name="unique_active_business_suspension",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.business_name} suspension ({self.suspended_at})"
+
+
+class AdminProfile(models.Model):
+    SUPER_ADMIN = "super_admin"
+    SCHOOL_ADMIN = "school_admin"
+
+    ROLE_CHOICES = [
+        (SUPER_ADMIN, "Super Admin"),
+        (SCHOOL_ADMIN, "School Admin"),
+    ]
+
+    user = models.OneToOneField(
+        User,
+        on_delete=models.CASCADE,
+        related_name="admin_profile",
+    )
+
+    role = models.CharField(
+        max_length=20,
+        choices=ROLE_CHOICES,
+    )
+
+    is_active = models.BooleanField(default=True)
+
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_admin_profiles",
+    )
+
+    schools = models.ManyToManyField(
+        School,
+        through="AdminSchoolAssignment",
+        related_name="admin_profiles",
+        blank=True,
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["role"],
+                condition=Q(role="super_admin", is_active=True),
+                name="unique_single_super_admin",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.user.username} - {self.get_role_display()}"
+
+
+class AdminSchoolAssignment(models.Model):
+    admin_profile = models.ForeignKey(
+        AdminProfile,
+        on_delete=models.CASCADE,
+        related_name="school_assignments",
+    )
+
+    school = models.ForeignKey(
+        School,
+        on_delete=models.PROTECT,
+        related_name="admin_assignments",
+    )
+
+    assigned_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_school_admin_assignments",
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["admin_profile", "school"],
+                name="unique_admin_school_assignment",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.admin_profile.user.username} - {self.school.name}"
 
     
     

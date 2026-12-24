@@ -1,5 +1,6 @@
 from rest_framework.permissions import BasePermission, SAFE_METHODS
 from rest_framework import permissions
+from .models import AdminProfile
 
 
 
@@ -54,3 +55,41 @@ class IsReviewOwner(BasePermission):
             return True
 
         return obj.user == request.user
+
+
+def get_active_admin_profile(user):
+    """
+    Return the user's active BluuBase admin profile.
+    Django staff/superuser flags alone never grant BluuBase admin access.
+    """
+    if not user or not user.is_authenticated or not user.is_active:
+        return None
+
+    try:
+        profile = user.admin_profile
+    except AdminProfile.DoesNotExist:
+        return None
+
+    if not profile.is_active:
+        return None
+
+    return profile
+
+
+class IsBluuBaseAdmin(BasePermission):
+    """Allow only active BluuBase administrators."""
+
+    def has_permission(self, request, view):
+        return get_active_admin_profile(request.user) is not None
+
+
+class IsBluuBaseSuperAdmin(BasePermission):
+    """Allow only active BluuBase Super Admins."""
+
+    def has_permission(self, request, view):
+        profile = get_active_admin_profile(request.user)
+
+        return (
+            profile is not None
+            and profile.role == AdminProfile.SUPER_ADMIN
+        )

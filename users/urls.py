@@ -32,8 +32,11 @@ from .views import (
     RecentlyViewedView,
     RecentlyViewedBusinessesView,
     ReportViewSet,
+    BusinessModerationViewSet,
     RegularLoginView,
     AdminLoginView,
+    SessionView,
+    AdminManagementViewSet,
     AdminAnalyticsView,
     AppVisitView,
     VerifyRegistrationView,
@@ -41,6 +44,7 @@ from .views import (
     PasswordResetRequestView,
     PasswordResetConfirmView,
 )
+from .admin_directory import SuperAdminUsersView
 #BusinessProfileListCreateView
 #BusinessProfileDetailView,
 
@@ -98,9 +102,19 @@ router.register(
     basename="notification"
 )
 router.register(
+    r"business-moderation",
+    BusinessModerationViewSet,
+    basename="business-moderation",
+)
+router.register(
     r"reports",
     ReportViewSet,
     basename="report"
+)
+router.register(
+    r"admins",
+    AdminManagementViewSet,
+    basename="admin-management"
 )
 urlpatterns = [
     path('auth/register/', RegisterView.as_view(), name='register'),
@@ -110,6 +124,8 @@ urlpatterns = [
     path('auth/password-reset/confirm/', PasswordResetConfirmView.as_view(), name='password-reset-confirm'),
     path('auth/login/', RegularLoginView.as_view(), name='login'),
     path('auth/admin-login/', AdminLoginView.as_view(), name='admin-login'),
+    path('auth/session/', SessionView.as_view(), name='session'),
+    path('admin-users/', SuperAdminUsersView.as_view(), name='admin-users'),
     path('admin-analytics/', AdminAnalyticsView.as_view(), name='admin-analytics'),
     path('app-visits/', AppVisitView.as_view(), name='app-visits'),
 
@@ -163,8 +179,3 @@ urlpatterns = [
     #path('businesses/<int:pk>/', BusinessProfileDetailView.as_view(), name='business-detail'),
 
 if settings.DEBUG:urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
-
-
-
-
-
