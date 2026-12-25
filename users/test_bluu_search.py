@@ -18,3 +18,11 @@ class BluuSearchTests(SimpleTestCase):
         self.assertTrue(repair_matches(terms, "Phone screen repair"))
         self.assertFalse(repair_matches(terms, "Phone charger"))
         self.assertFalse(repair_matches(terms, "Laptop repair"))
+
+    def test_battery_replacement(self):
+        from .bluu_search import repair_matches
+        terms = search_terms("someone who can fix my phone")
+        self.assertTrue(repair_matches(terms, "Phone battery replacement"))
+        self.assertTrue(repair_matches(terms, "Phone battery eplacement"))
+        self.assertFalse(repair_matches(terms, "Phone battery charger"))
+        self.assertFalse(repair_matches(terms, "Laptop battery replacement"))

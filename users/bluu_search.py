@@ -2,6 +2,8 @@ import re
 
 STOP_WORDS = set("a an the i me my need want looking for someone who can is are to of and with near campus please find sell sells offer offers under below cheap best good business businesses service services product products".split())
 SYNONYMS = {
+    "replacement": "replace", "replacements": "replace", "replacing": "replace",
+    "replaced": "replace", "eplacement": "replace",
     "fix": "repair", "fixes": "repair", "repairs": "repair", "repairing": "repair",
     "phones": "phone", "mobiles": "phone", "mobile": "phone",
     "laptops": "laptop", "computers": "computer", "delivery": "deliver",
@@ -51,7 +53,7 @@ def repair_matches(terms, text):
     words = search_terms(text)
     subjects = terms & REPAIR_SUBJECTS
     # A repair request must match the service and the requested device.
-    return "repair" in words and (not subjects or subjects.issubset(words))
+    return bool({"repair", "replace"} & words) and (not subjects or subjects.issubset(words))
 
 
 def filter_repair_results(terms, products, businesses):
