@@ -42,3 +42,29 @@ def business_fields():
         (5, lambda b: b.name), (3, lambda b: b.category.name if b.category_id else ""),
         (2, lambda b: b.description),
     ]
+
+
+REPAIR_SUBJECTS = {"phone", "laptop", "computer", "tablet", "tv", "screen"}
+
+
+def repair_matches(terms, text):
+    words = search_terms(text)
+    subjects = terms & REPAIR_SUBJECTS
+    # A repair request must match the service and the requested device.
+    return "repair" in words and (not subjects or subjects.issubset(words))
+
+
+def filter_repair_results(terms, products, businesses):
+    if "repair" not in terms:
+        return products, businesses
+    services = []
+    for p in products:
+        category = p.category.name if p.category_id else ""
+        if p.listing_type == "service" and repair_matches(terms, " ".join([p.name, p.description or "", category])):
+            services.append(p)
+    service_businesses = {p.business_id for p in services}
+    matched_businesses = []
+    for b in businesses:
+        if b.pk in service_businesses or repair_matches(terms, " ".join([b.name, b.description or "", b.category.name if b.category_id else ""])):
+            matched_businesses.append(b)
+    return services, matched_businesses

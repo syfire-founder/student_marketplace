@@ -1768,10 +1768,11 @@ class SearchView(APIView):
             is_suspended=False,
         ).select_related("school", "campus_location", "user", "category")
         if query:
-            from .bluu_search import search_terms, rank_matches, product_fields, business_fields
+            from .bluu_search import search_terms, rank_matches, product_fields, business_fields, filter_repair_results
             terms = search_terms(query)
             products = rank_matches(products.select_related("category", "business"), terms, product_fields())
             businesses = rank_matches(businesses, terms, business_fields())
+            products, businesses = filter_repair_results(terms, products, businesses)
 
         # 7. Return response
         serializer = SearchSerializer({

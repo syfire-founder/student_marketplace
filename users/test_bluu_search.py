@@ -11,3 +11,10 @@ class BluuSearchTests(SimpleTestCase):
                                [(5, lambda item: item)])
         self.assertEqual(results[0], "Phone repair")
         self.assertNotIn("Laptop", results)
+
+    def test_repair_excludes_accessories(self):
+        from .bluu_search import repair_matches
+        terms = search_terms("someone who can fix my phone")
+        self.assertTrue(repair_matches(terms, "Phone screen repair"))
+        self.assertFalse(repair_matches(terms, "Phone charger"))
+        self.assertFalse(repair_matches(terms, "Laptop repair"))
