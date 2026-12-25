@@ -1738,15 +1738,6 @@ class SearchView(APIView):
             is_available=True,
         ).select_related("business__campus_location", "business__school")
 
-        # 4. Search text
-        if query:
-            products = products.filter(
-                Q(name__icontains=query) |
-                Q(description__icontains=query) |
-                Q(category__name__icontains=query) |
-                Q(business__name__icontains=query)
-            )
-
         # 5. Extra filters
         if category:
             products = products.filter(category_id=category)
@@ -1777,16 +1768,15 @@ class SearchView(APIView):
             is_suspended=False,
         ).select_related("school", "campus_location", "user", "category")
         if query:
-            businesses = businesses.filter(
-                Q(name__icontains=query) |
-                Q(description__icontains=query) |
-                Q(category__name__icontains=query)
-            )
+            from .bluu_search import search_terms, rank_matches, product_fields, business_fields
+            terms = search_terms(query)
+            products = rank_matches(products.select_related("category", "business"), terms, product_fields())
+            businesses = rank_matches(businesses, terms, business_fields())
 
         # 7. Return response
         serializer = SearchSerializer({
-            "products": products.distinct(),
-            "businesses": businesses.distinct(),
+            "products": products,
+            "businesses": businesses,
         })
 
         return Response(serializer.data)
