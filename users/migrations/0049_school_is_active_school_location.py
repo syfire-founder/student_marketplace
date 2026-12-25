@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('users', '0046_report_report_valid_target_and_more'),
+        ('users', '0048_repair_report_priority_audit_schema'),
     ]
 
     operations = [
