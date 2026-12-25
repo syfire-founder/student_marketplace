@@ -1,3 +1,4 @@
+from .admin_campus_locations import SchoolLocationsView
 from .admin_school_directory import SchoolAdminDirectoryView
 from .admin_schools import SuperAdminSchoolsView, SuperAdminSchoolDetailView
 from .admin_moderation import SuperAdminReportsView
@@ -131,6 +132,8 @@ urlpatterns = [
     path('auth/admin-login/', AdminLoginView.as_view(), name='admin-login'),
     path('auth/session/', SessionView.as_view(), name='session'),
     path('school-admin-directory/', SchoolAdminDirectoryView.as_view(), name='school-admin-directory'),
+    path('admin-schools/<int:school_id>/locations/', SchoolLocationsView.as_view(), name='school-locations'),
+    path('admin-schools/<int:school_id>/locations/<int:pk>/', SchoolLocationsView.as_view(), name='school-location-detail'),
     path('admin-schools/', SuperAdminSchoolsView.as_view(), name='admin-schools'),
     path('admin-schools/<int:pk>/', SuperAdminSchoolDetailView.as_view(), name='admin-school-detail'),
     path('admin-moderation/', SuperAdminReportsView.as_view(), name='admin-moderation'),
