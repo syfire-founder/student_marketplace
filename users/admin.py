@@ -10,6 +10,7 @@ from users.models import (
     Category,
     Product,
     ProductFavorite,
+    UserProfile,
 )
 from users.permissions import get_active_admin_profile
 
@@ -178,8 +179,30 @@ class BusinessProfileAdminForm(forms.ModelForm):
 
     def clean(self):
         cleaned_data = super().clean()
+        user = cleaned_data.get("user")
         school = cleaned_data.get("school")
         campus_location = cleaned_data.get("campus_location")
+
+        if user is not None and school is not None:
+            try:
+                user_profile = UserProfile.objects.get(user=user)
+            except UserProfile.DoesNotExist:
+                self.add_error(
+                    "user",
+                    "The business owner must have an account profile "
+                    "with a selected school.",
+                )
+            else:
+                if user_profile.school_id is None:
+                    self.add_error(
+                        "user",
+                        "The business owner's account must have a school selected.",
+                    )
+                elif user_profile.school_id != school.pk:
+                    self.add_error(
+                        "school",
+                        "The business school must match the owner's account school.",
+                    )
 
         if (
             school is not None

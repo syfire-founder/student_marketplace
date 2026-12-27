@@ -287,6 +287,10 @@ class BusinessProfileCampusLocationAdminFormTests(TestCase):
             username="campus_admin_form_owner",
             password="StrongTestPassword!987",
         )
+        UserProfile.objects.create(
+            user=self.user,
+            school=self.school_a,
+        )
 
     def form_data(self, school, campus_location):
         return {
@@ -315,6 +319,31 @@ class BusinessProfileCampusLocationAdminFormTests(TestCase):
         )
         form = BusinessProfileAdminForm(
             data=self.form_data(self.school_a, location_a)
+        )
+
+        self.assertTrue(form.is_valid(), form.errors)
+
+    def test_admin_form_rejects_business_school_different_from_owner_school(self):
+        form = BusinessProfileAdminForm(
+            data=self.form_data(self.school_b, None)
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("school", form.errors)
+
+    def test_admin_form_rejects_owner_without_selected_school(self):
+        UserProfile.objects.filter(user=self.user).update(school=None)
+
+        form = BusinessProfileAdminForm(
+            data=self.form_data(self.school_a, None)
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("user", form.errors)
+
+    def test_admin_form_accepts_matching_owner_and_business_school(self):
+        form = BusinessProfileAdminForm(
+            data=self.form_data(self.school_a, None)
         )
 
         self.assertTrue(form.is_valid(), form.errors)
