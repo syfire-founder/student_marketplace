@@ -1,3 +1,7 @@
+from .admin_campus_locations import SchoolLocationsView
+from .admin_school_directory import SchoolAdminDirectoryView
+from .admin_schools import SuperAdminSchoolsView, SuperAdminSchoolDetailView
+from .admin_moderation import SuperAdminReportsView
 from django.urls import path
 from rest_framework.routers import DefaultRouter
 from django.conf import settings
@@ -6,6 +10,8 @@ from django.urls import include
 
 
 
+from .admin_businesses import SuperAdminBusinessesView
+from .admin_listings import SuperAdminListingsView
 from .views import (
     CategoryListView,
     RegisterView,
@@ -44,6 +50,7 @@ from .views import (
     PasswordResetRequestView,
     PasswordResetConfirmView,
 )
+from .admin_directory import SuperAdminUsersView
 #BusinessProfileListCreateView
 #BusinessProfileDetailView,
 
@@ -124,6 +131,15 @@ urlpatterns = [
     path('auth/login/', RegularLoginView.as_view(), name='login'),
     path('auth/admin-login/', AdminLoginView.as_view(), name='admin-login'),
     path('auth/session/', SessionView.as_view(), name='session'),
+    path('school-admin-directory/', SchoolAdminDirectoryView.as_view(), name='school-admin-directory'),
+    path('admin-schools/<int:school_id>/locations/', SchoolLocationsView.as_view(), name='school-locations'),
+    path('admin-schools/<int:school_id>/locations/<int:pk>/', SchoolLocationsView.as_view(), name='school-location-detail'),
+    path('admin-schools/', SuperAdminSchoolsView.as_view(), name='admin-schools'),
+    path('admin-schools/<int:pk>/', SuperAdminSchoolDetailView.as_view(), name='admin-school-detail'),
+    path('admin-moderation/', SuperAdminReportsView.as_view(), name='admin-moderation'),
+    path('admin-listings/', SuperAdminListingsView.as_view(), name='admin-listings'),
+    path('admin-businesses/', SuperAdminBusinessesView.as_view(), name='admin-businesses'),
+    path('admin-users/', SuperAdminUsersView.as_view(), name='admin-users'),
     path('admin-analytics/', AdminAnalyticsView.as_view(), name='admin-analytics'),
     path('app-visits/', AppVisitView.as_view(), name='app-visits'),
 
@@ -140,7 +156,7 @@ urlpatterns = [
     CategoryRetrieveUpdateDestroyView.as_view(),
     name="category-detail",
 ),
-
+    
     path(
     "profile/",
     UserProfileView.as_view(),
@@ -151,13 +167,13 @@ urlpatterns = [
     "business-dashboard/",
     BusinessDashboardView.as_view(),
 ),
-
+    
     path(
     "search/",
     SearchView.as_view(),
     name="search",
 ),
-
+    
     path(
     "feed/",
     HomeFeedView.as_view(),

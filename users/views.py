@@ -1738,15 +1738,6 @@ class SearchView(APIView):
             is_available=True,
         ).select_related("business__campus_location", "business__school")
 
-        # 4. Search text
-        if query:
-            products = products.filter(
-                Q(name__icontains=query) |
-                Q(description__icontains=query) |
-                Q(category__name__icontains=query) |
-                Q(business__name__icontains=query)
-            )
-
         # 5. Extra filters
         if category:
             products = products.filter(category_id=category)
@@ -1777,16 +1768,16 @@ class SearchView(APIView):
             is_suspended=False,
         ).select_related("school", "campus_location", "user", "category")
         if query:
-            businesses = businesses.filter(
-                Q(name__icontains=query) |
-                Q(description__icontains=query) |
-                Q(category__name__icontains=query)
-            )
+            from .bluu_search import search_terms, rank_matches, product_fields, business_fields, filter_repair_results
+            terms = search_terms(query)
+            products = rank_matches(products.select_related("category", "business"), terms, product_fields())
+            businesses = rank_matches(businesses, terms, business_fields())
+            products, businesses = filter_repair_results(terms, products, businesses)
 
         # 7. Return response
         serializer = SearchSerializer({
-            "products": products.distinct(),
-            "businesses": businesses.distinct(),
+            "products": products,
+            "businesses": businesses,
         })
 
         return Response(serializer.data)
@@ -1874,48 +1865,152 @@ class AppVisitView(APIView):
 
 
 class AdminAnalyticsView(APIView):
+
     permission_classes = [IsBluuBaseSuperAdmin]
 
+
+
     def get(self, request):
+
         today = timezone.localdate()
+
         start_date = today - timedelta(days=29)
+
         start_at = timezone.make_aware(
+
             timezone.datetime.combine(start_date, timezone.datetime.min.time())
+
         )
 
+
+
         def daily_counts(queryset, field):
+
             rows = (
+
                 queryset.filter(**{f"{field}__gte": start_at})
+
                 .annotate(day=TruncDate(field, tzinfo=timezone.get_current_timezone()))
+
                 .values("day")
+
                 .annotate(count=Count("id"))
+
                 .order_by("day")
+
             )
+
             counts = {row["day"].isoformat(): row["count"] for row in rows}
+
             return [
+
                 {"date": (start_date + timedelta(days=offset)).isoformat(),
+
                  "count": counts.get((start_date + timedelta(days=offset)).isoformat(), 0)}
+
                 for offset in range(30)
+
             ]
 
-        categories = Category.objects.annotate(
-            business_count=Count("businessprofile")
-        ).order_by("name")
+
+
+        schools = list(School.objects.order_by("name").values("id", "name"))
+
+        school_id = request.query_params.get("school")
+
+        if school_id is not None:
+
+            try:
+
+                school_id = int(school_id)
+
+            except (TypeError, ValueError):
+
+                return Response({"detail": "Invalid school."}, status=400)
+
+            if not any(school["id"] == school_id for school in schools):
+
+                return Response({"detail": "School not found."}, status=404)
+
+
+
+        regular_users = User.objects.filter(
+
+            is_staff=False,
+
+            is_superuser=False,
+
+            admin_profile__isnull=True,
+
+        )
+
+        businesses = BusinessProfile.objects.all()
+
+        visits = AppVisit.objects.all()
+
+        reports = Report.objects.all()
+
+        if school_id is not None:
+
+            regular_users = regular_users.filter(userprofile__school_id=school_id)
+
+            businesses = businesses.filter(school_id=school_id)
+
+            visits = visits.filter(user__userprofile__school_id=school_id)
+
+            reports = reports.filter(
+
+                Q(business__school_id=school_id) |
+
+                Q(product__business__school_id=school_id)
+
+            )
+
+
+
+        categories = businesses.values("category__name").annotate(
+
+            count=Count("id")
+
+        ).order_by("category__name")
+
+        visits_daily = daily_counts(visits, "visited_at")
+
+        pending = reports.filter(review_status=Report.PENDING)
 
         return Response({
-            "total_users": User.objects.filter(
-                is_staff=False, is_superuser=False
-            ).count(),
-            "total_business_profiles": BusinessProfile.objects.count(),
-            "users_registered_daily": daily_counts(
-                User.objects.filter(is_staff=False, is_superuser=False), "date_joined"
-            ),
-            "app_visits_daily": daily_counts(AppVisit.objects.all(), "visited_at"),
+
+            "schools": schools,
+
+            "selected_school_id": school_id,
+
+            "total_users": regular_users.count(),
+
+            "total_business_profiles": businesses.count(),
+
+            "app_visits_today": visits_daily[-1]["count"],
+
+            "pending_reports": pending.count(),
+
+            "pending_product_reports": pending.filter(report_type=Report.PRODUCT).count(),
+
+            "pending_business_reports": pending.filter(report_type=Report.BUSINESS).count(),
+
+            "users_registered_daily": daily_counts(regular_users, "date_joined"),
+
+            "app_visits_daily": visits_daily,
+
             "business_profiles_by_category": [
-                {"category": category.name, "count": category.business_count}
-                for category in categories
+
+                {"category": row["category__name"], "count": row["count"]}
+
+                for row in categories
+
             ],
+
         })
+
+
 
 class RecentlyViewedView(APIView):
     permission_classes = [IsAuthenticated]
