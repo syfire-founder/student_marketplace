@@ -7,7 +7,7 @@ import '../../../../core/api/api_client.dart';
 import '../../../../core/services/token_storage.dart';
 import '../../providers/auth_state_provider.dart';
 import 'login_screen.dart';
-import 'create_business_screen.dart';
+import 'personal_account_screen.dart';
 import 'create_listing_screen.dart';
 import '../../../messages/presentation/screens/inbox_screen.dart';
 import '../../../notifications/presentation/screens/notifications_screen.dart';
@@ -1073,7 +1073,13 @@ class _ProfileTab extends ConsumerWidget {
                 title: const Text('Your BluuBase account'),
                 subtitle: const Text('Campus member'),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: () => _openBusinessProfile(context),
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const PersonalAccountScreen(),
+                    ),
+                  );
+                },
               ),
             ),
 
@@ -1157,59 +1163,6 @@ class _ProfileTab extends ConsumerWidget {
         ),
       ),
     );
-  }
-
-  Future<void> _openBusinessProfile(BuildContext context) async {
-    try {
-      final token = await const TokenStorage().getToken();
-      if (token == null || token.isEmpty) {
-        throw Exception('Please log in again to open your business profile.');
-      }
-
-      final response = await Dio().get(
-        '${ApiClient.baseUrl}/businessprofiles/mine/',
-        options: Options(headers: {'Authorization': 'Token $token'}),
-      );
-      final business = Map<String, dynamic>.from(response.data as Map);
-      final id = business['id'] is int
-          ? business['id'] as int
-          : int.tryParse(business['id']?.toString() ?? '');
-      if (id == null || !context.mounted) return;
-      await Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => BusinessProfileScreen(businessId: id),
-        ),
-      );
-    } on DioException catch (error) {
-      if (!context.mounted) return;
-      if (error.response?.statusCode == 404) {
-        final created = await Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const CreateBusinessScreen()));
-        final createdBusiness = created is Map
-            ? Map<String, dynamic>.from(created)
-            : null;
-        final createdId = createdBusiness?['id'] is int
-            ? createdBusiness!['id'] as int
-            : int.tryParse(createdBusiness?['id']?.toString() ?? '');
-        if (createdId != null && context.mounted) {
-          await Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => BusinessProfileScreen(businessId: createdId),
-            ),
-          );
-        }
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not open your business profile.')),
-      );
-    } catch (error) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(error.toString())));
-    }
   }
 }
 

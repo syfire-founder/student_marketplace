@@ -419,6 +419,11 @@ class UserProfileSerializer(serializers.ModelSerializer):
         read_only=True
     )
 
+    email = serializers.EmailField(
+        source="user.email",
+        read_only=True
+    )
+
     school_name = serializers.CharField(
         source="school.name",
         read_only=True
@@ -430,6 +435,7 @@ class UserProfileSerializer(serializers.ModelSerializer):
             "id",
             "user_id",
             "username",
+            "email",
             "school",
             "school_name",
         ]
@@ -437,6 +443,7 @@ class UserProfileSerializer(serializers.ModelSerializer):
             "id",
             "user_id",
             "username",
+            "email",
             "school_name",
         ]
 
