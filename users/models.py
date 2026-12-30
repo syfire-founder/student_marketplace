@@ -974,3 +974,23 @@ class AdminSchoolAssignment(models.Model):
 
 
 # Create your models here.
+
+class BluuRequest(models.Model):
+    requester = models.ForeignKey(User, on_delete=models.CASCADE, related_name="bluu_requests")
+    school = models.ForeignKey(School, on_delete=models.CASCADE)
+    description = models.TextField()
+    fingerprint = models.CharField(max_length=64)
+    status = models.CharField(max_length=12, default="searching")
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+
+
+class BluuInvitation(models.Model):
+    request = models.ForeignKey(BluuRequest, on_delete=models.CASCADE, related_name="invitations")
+    business = models.ForeignKey(BusinessProfile, on_delete=models.CASCADE)
+    status = models.CharField(max_length=12, default="pending")
+    conversation = models.ForeignKey(Conversation, null=True, blank=True, on_delete=models.SET_NULL)
+    responded_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["request", "business"], name="unique_bluu_invitation")]

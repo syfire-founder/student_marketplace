@@ -1,3 +1,4 @@
+from .bluu_requests import BluuRequestsView, BluuRequestCancelView, BluuBusinessRequestsView, BluuConnectView
 from .admin_campus_locations import SchoolLocationsView
 from .admin_school_directory import SchoolAdminDirectoryView
 from .admin_schools import SuperAdminSchoolsView, SuperAdminSchoolDetailView
@@ -123,6 +124,11 @@ router.register(
     basename="admin-management"
 )
 urlpatterns = [
+    path('bluu/requests/', BluuRequestsView.as_view()),
+    path('bluu/requests/<int:pk>/cancel/', BluuRequestCancelView.as_view()),
+    path('bluu/business-requests/', BluuBusinessRequestsView.as_view()),
+    path('bluu/business-requests/<int:pk>/', BluuBusinessRequestsView.as_view()),
+    path('bluu/connect/<int:pk>/', BluuConnectView.as_view()),
     path('auth/register/', RegisterView.as_view(), name='register'),
     path('auth/verify-registration/', VerifyRegistrationView.as_view(), name='verify-registration'),
     path('auth/resend-registration-code/', ResendRegistrationCodeView.as_view(), name='resend-registration-code'),
