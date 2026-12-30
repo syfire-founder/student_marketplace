@@ -96,7 +96,8 @@ class BluuBusinessRequestsView(APIView):
     def get(self, request):
         invitations = BluuInvitation.objects.filter(business__user=request.user).select_related("request").order_by("-request__created_at")[:50]
         return Response([{**request_data(inv.request), "invitation_id": inv.pk,
-                          "response_status": inv.status, "conversation": inv.conversation_id}
+                          "response_status": inv.status, "conversation": inv.conversation_id,
+                          "requester_username": inv.request.requester.username}
                          for inv in invitations])
 
     @transaction.atomic
@@ -111,6 +112,14 @@ class BluuBusinessRequestsView(APIView):
         inv.responded_at = timezone.now()
         inv.save(update_fields=["status", "responded_at"])
         if outcome == "accepted":
+            from .views import _get_or_create_direct_conversation
+            from .models import Message
+            conversation = _get_or_create_direct_conversation(inv.request.requester, inv.business.user)
+            if conversation is not None:
+                inv.conversation = conversation
+                inv.save(update_fields=["conversation"])
+                Message.objects.create(conversation=conversation, sender=inv.request.requester,
+                    text="Bluu request: " + inv.request.description)
             Notification.objects.create(recipient=inv.request.requester, sender=request.user,
                 notification_type=Notification.MESSAGE, message=f"{inv.business.name} can help with your Bluu request.")
         return Response({"status": outcome})

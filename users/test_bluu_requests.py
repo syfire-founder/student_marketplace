@@ -25,6 +25,11 @@ class BluuRequestTests(APITestCase):
         self.assertEqual(self.client.get("/api/bluu/business-requests/").status_code, 200)
         accepted = self.client.post(f"/api/bluu/business-requests/{invitation.pk}/", {"outcome":"accepted"}, format="json")
         self.assertEqual(accepted.status_code, 200)
+        invitation.refresh_from_db()
+        self.assertIsNotNone(invitation.conversation_id)
+        self.assertTrue(invitation.conversation.messages.filter(
+            sender=self.customer, text="Bluu request: phone repair").exists())
+
         self.client.force_authenticate(self.customer)
         connected = self.client.post(f"/api/bluu/connect/{invitation.pk}/")
         self.assertEqual(connected.status_code, 200)
