@@ -994,3 +994,10 @@ class BluuInvitation(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["request", "business"], name="unique_bluu_invitation")]
+
+class BluuUpdate(models.Model):
+    recipient = models.ForeignKey(User, on_delete=models.CASCADE, related_name="bluu_updates")
+    text = models.TextField()
+    request = models.ForeignKey(BluuRequest, null=True, blank=True, on_delete=models.SET_NULL)
+    created_at = models.DateTimeField(auto_now_add=True)
+    is_read = models.BooleanField(default=False)

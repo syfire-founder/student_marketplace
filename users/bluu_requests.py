@@ -8,7 +8,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import BluuRequest, BluuInvitation, BusinessProfile, Notification, UserProfile
+from .models import BluuRequest, BluuInvitation, BluuUpdate, BusinessProfile, Notification, UserProfile
 from .bluu_search import search_terms
 
 
@@ -73,8 +73,12 @@ class BluuRequestsView(APIView):
         scored.sort(key=lambda pair: (-pair[0], pair[1].pk))
         item = BluuRequest.objects.create(requester=request.user, school_id=profile.school_id,
             description=description, fingerprint=fingerprint, expires_at=timezone.now()+timedelta(days=7))
+        BluuUpdate.objects.create(recipient=request.user, request=item,
+            text="I’m looking for businesses that can help with: " + description)
         for _, business in scored[:10]:
             BluuInvitation.objects.create(request=item, business=business)
+            BluuUpdate.objects.create(recipient=business.user, request=item,
+                text="A customer is looking for: " + description + ". Open business requests to respond.")
             Notification.objects.create(recipient=business.user, sender=request.user,
                 notification_type=Notification.MESSAGE, message="Bluu has a new customer request for your business.")
         return Response({**request_data(item), "notified_count": min(len(scored), 10)}, status=201)
@@ -113,13 +117,14 @@ class BluuBusinessRequestsView(APIView):
         inv.save(update_fields=["status", "responded_at"])
         if outcome == "accepted":
             from .views import _get_or_create_direct_conversation
-            from .models import Message
             conversation = _get_or_create_direct_conversation(inv.request.requester, inv.business.user)
             if conversation is not None:
                 inv.conversation = conversation
                 inv.save(update_fields=["conversation"])
-                Message.objects.create(conversation=conversation, sender=inv.request.requester,
-                    text="Bluu request: " + inv.request.description)
+            BluuUpdate.objects.create(recipient=inv.request.requester, request=inv.request,
+                text=inv.business.name + " can help with your request: " + inv.request.description)
+            BluuUpdate.objects.create(recipient=request.user, request=inv.request,
+                text="You accepted the request: " + inv.request.description)
             Notification.objects.create(recipient=inv.request.requester, sender=request.user,
                 notification_type=Notification.MESSAGE, message=f"{inv.business.name} can help with your Bluu request.")
         return Response({"status": outcome})
@@ -139,3 +144,16 @@ class BluuConnectView(APIView):
         inv.conversation = conversation
         inv.save(update_fields=["conversation"])
         return Response({"conversation": conversation.pk})
+
+
+class BluuUpdatesView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        updates = BluuUpdate.objects.filter(recipient=request.user).order_by("-created_at")[:100]
+        return Response([{"id": u.pk, "text": u.text, "created_at": u.created_at,
+                          "is_read": u.is_read, "request_id": u.request_id} for u in updates])
+
+    def post(self, request):
+        BluuUpdate.objects.filter(recipient=request.user, is_read=False).update(is_read=True)
+        return Response({"ok": True})

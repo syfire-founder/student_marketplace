@@ -27,8 +27,9 @@ class BluuRequestTests(APITestCase):
         self.assertEqual(accepted.status_code, 200)
         invitation.refresh_from_db()
         self.assertIsNotNone(invitation.conversation_id)
-        self.assertTrue(invitation.conversation.messages.filter(
-            sender=self.customer, text="Bluu request: phone repair").exists())
+        self.assertFalse(invitation.conversation.messages.exists())
+        updates = self.client.get("/api/bluu/updates/")
+        self.assertTrue(updates.data)
 
         self.client.force_authenticate(self.customer)
         connected = self.client.post(f"/api/bluu/connect/{invitation.pk}/")
