@@ -73,12 +73,15 @@ class BluuRequestsView(APIView):
         scored.sort(key=lambda pair: (-pair[0], pair[1].pk))
         item = BluuRequest.objects.create(requester=request.user, school_id=profile.school_id,
             description=description, fingerprint=fingerprint, expires_at=timezone.now()+timedelta(days=7))
-        BluuUpdate.objects.create(recipient=request.user, request=item,
-            text="I’m looking for businesses that can help with: " + description)
+        count = min(len(scored), 10)
+        BluuUpdate.objects.create(recipient=request.user, request=item, kind="sent",
+            text=(f"I’ve sent your request to {count} {'business' if count == 1 else 'businesses'}. "
+                  f"Your request was: “{description}”. I’ll let you know when someone can help."
+                  if count else f"I couldn’t find a business to ask about “{description}” in your school yet."))
         for _, business in scored[:10]:
-            BluuInvitation.objects.create(request=item, business=business)
-            BluuUpdate.objects.create(recipient=business.user, request=item,
-                text="A customer is looking for: " + description + ". Open business requests to respond.")
+            invitation = BluuInvitation.objects.create(request=item, business=business)
+            BluuUpdate.objects.create(recipient=business.user, request=item, invitation=invitation, kind="offer",
+                text=f"Hi {business.user.username}, someone is looking for help with “{description}”. Can your business help?")
             Notification.objects.create(recipient=business.user, sender=request.user,
                 notification_type=Notification.MESSAGE, message="Bluu has a new customer request for your business.")
         return Response({**request_data(item), "notified_count": min(len(scored), 10)}, status=201)
@@ -122,11 +125,16 @@ class BluuBusinessRequestsView(APIView):
                 inv.conversation = conversation
                 inv.save(update_fields=["conversation"])
             BluuUpdate.objects.create(recipient=inv.request.requester, request=inv.request,
-                text=inv.business.name + " can help with your request: " + inv.request.description)
+                invitation=inv, kind="found",
+                text=f"Good news! {inv.business.name} can help with “{inv.request.description}”. You can message them to discuss the details.")
             BluuUpdate.objects.create(recipient=request.user, request=inv.request,
-                text="You accepted the request: " + inv.request.description)
+                invitation=inv, kind="contact",
+                text=f"Thanks for offering to help, {request.user.username}. You can now contact {inv.request.requester.username} about their request.")
             Notification.objects.create(recipient=inv.request.requester, sender=request.user,
                 notification_type=Notification.MESSAGE, message=f"{inv.business.name} can help with your Bluu request.")
+        else:
+            BluuUpdate.objects.create(recipient=request.user, request=inv.request, invitation=inv,
+                kind="info", text="Thanks for letting me know. I won’t send this request to your business again.")
         return Response({"status": outcome})
 
 
@@ -151,8 +159,21 @@ class BluuUpdatesView(APIView):
 
     def get(self, request):
         updates = BluuUpdate.objects.filter(recipient=request.user).order_by("-created_at")[:100]
-        return Response([{"id": u.pk, "text": u.text, "created_at": u.created_at,
-                          "is_read": u.is_read, "request_id": u.request_id} for u in updates])
+        results = []
+        for u in updates:
+            inv = u.invitation
+            action = None
+            if inv and u.kind == "offer" and inv.business.user_id == request.user.id:
+                if inv.status == "pending" and inv.request.status == "searching" and inv.request.expires_at > timezone.now():
+                    action = "respond"
+            if inv and u.kind in ("found", "contact") and inv.status == "accepted":
+                if request.user.id in (inv.request.requester_id, inv.business.user_id):
+                    action = "chat"
+            results.append({"id": u.pk, "text": u.text, "created_at": u.created_at,
+                "is_read": u.is_read, "request_id": u.request_id, "kind": u.kind,
+                "invitation_id": u.invitation_id, "action": action,
+                "contact_name": (inv.business.name if u.kind == "found" else inv.request.requester.username) if inv else None})
+        return Response(results)
 
     def post(self, request):
         BluuUpdate.objects.filter(recipient=request.user, is_read=False).update(is_read=True)

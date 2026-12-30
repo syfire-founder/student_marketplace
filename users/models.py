@@ -996,6 +996,9 @@ class BluuInvitation(models.Model):
         constraints = [models.UniqueConstraint(fields=["request", "business"], name="unique_bluu_invitation")]
 
 class BluuUpdate(models.Model):
+    kind = models.CharField(max_length=20, default="info")
+    invitation = models.ForeignKey(BluuInvitation, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="updates")
     recipient = models.ForeignKey(User, on_delete=models.CASCADE, related_name="bluu_updates")
     text = models.TextField()
     request = models.ForeignKey(BluuRequest, null=True, blank=True, on_delete=models.SET_NULL)
