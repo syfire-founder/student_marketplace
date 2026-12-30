@@ -1774,6 +1774,13 @@ class SearchView(APIView):
             businesses = rank_matches(businesses, terms, business_fields())
             products, businesses = filter_repair_results(terms, products, businesses)
             products, businesses = apply_food_preferences(query, products, businesses)
+            if "food" in terms:
+                businesses = list(businesses)
+                seen = {b.pk for b in businesses}
+                for listing in products:
+                    if listing.business_id not in seen:
+                        businesses.append(listing.business)
+                        seen.add(listing.business_id)
 
         # 7. Return response
         serializer = SearchSerializer({

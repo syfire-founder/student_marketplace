@@ -29,7 +29,7 @@ def rank_matches(items, terms, fields):
         score = 0
         for weight, getter in fields:
             value = getter(item) or ""
-            words = search_terms(str(value))
+            words = document_terms(str(value))
             score += weight * len(terms & words)
         if score:
             scored.append((score, item))
@@ -95,7 +95,7 @@ def query_terms(query):
     text = " ".join(corrected)
     terms = search_terms(text)
     if any(w in corrected for w in ("hungry", "starving", "famished")):
-        terms -= {"hungry", "starving", "famished", "im", "i'm"}
+        terms -= {"hungry", "starving", "famished", "im", "m", "s"}
         terms.add("food")
     if "food" in terms:
         terms -= {"affordable", "budget", "inexpensive", "low", "cost", "portion", "portions", "servings", "serving"}
@@ -143,3 +143,20 @@ def apply_food_preferences(query, products, businesses):
         ids = {p.business_id for p in products}
         businesses = [b for b in businesses if b.pk in ids]
     return products, businesses
+
+
+FOOD_WORDS = set("jollof rice waakye banku kenkey fufu stew soup yam porridge noodles pasta spaghetti chicken beans salad sandwich burger pizza pastries snacks meals food".split())
+
+
+def document_terms(text):
+    words = search_terms(text)
+    if words & FOOD_WORDS:
+        words.add("food")
+    return words
+
+
+def request_summary(description):
+    terms = query_terms(description)
+    if terms == {"food"}:
+        return "a meal"
+    return "help with “" + description.strip().rstrip(".?!") + "”"

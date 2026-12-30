@@ -53,3 +53,11 @@ class BluuSearchTests(SimpleTestCase):
         self.assertTrue(prefs["portion"])
         self.assertTrue(food_preferences("affordable lunch")["affordable"])
         self.assertIsNone(food_preferences("phone repair"))
+
+    def test_hunger_discovers_meals(self):
+        from .bluu_search import query_terms, rank_matches, document_terms, request_summary
+        self.assertEqual(query_terms("I'm hungry"), {"food"})
+        self.assertIn("food", document_terms("Jollof rice and chicken"))
+        self.assertEqual(rank_matches(["Phone charger", "Jollof rice"], {"food"},
+            [(5, lambda x: x)]), ['Jollof rice'])
+        self.assertEqual(request_summary("I'm hungry"), "a meal")

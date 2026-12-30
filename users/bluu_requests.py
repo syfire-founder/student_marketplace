@@ -9,7 +9,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import BluuRequest, BluuInvitation, BluuUpdate, BusinessProfile, Notification, UserProfile
-from .bluu_search import search_terms, query_terms
+from .bluu_search import search_terms, query_terms, document_terms, request_summary
 
 
 def request_data(item):
@@ -63,16 +63,17 @@ class BluuRequestsView(APIView):
             if b.user_id == request.user.id:
                 continue
             text = " ".join([b.name, b.description or "", b.category.name if b.category_id else ""])
-            words = search_terms(text)
+            words = document_terms(text)
             for p in b.products.all():
                 if p.is_available and not p.is_private:
-                    words |= search_terms(" ".join([p.name, p.description or "", p.category.name if p.category_id else ""]))
+                    words |= document_terms(" ".join([p.name, p.description or "", p.category.name if p.category_id else ""]))
             score = len(terms & words)
             if score:
                 scored.append((score, b))
         scored.sort(key=lambda pair: (-pair[0], pair[1].pk))
         item = BluuRequest.objects.create(requester=request.user, school_id=profile.school_id,
             description=description, fingerprint=fingerprint, expires_at=timezone.now()+timedelta(days=7))
+        summary = request_summary(description)
         count = min(len(scored), 10)
         BluuUpdate.objects.create(recipient=request.user, request=item, kind="sent",
             text=(f"I’ve sent your request to {count} {'business' if count == 1 else 'businesses'}. "
@@ -81,7 +82,7 @@ class BluuRequestsView(APIView):
         for _, business in scored[:10]:
             invitation = BluuInvitation.objects.create(request=item, business=business)
             BluuUpdate.objects.create(recipient=business.user, request=item, invitation=invitation, kind="offer",
-                text=f"Hi {business.user.username}, someone is looking for help with “{description}”. Can your business help?")
+                text=f"Hi {business.user.username}, a customer is looking for {summary}. Is this something you can help with?")
             Notification.objects.create(recipient=business.user, sender=request.user,
                 notification_type=Notification.MESSAGE, message="Bluu has a new customer request for your business.")
         return Response({**request_data(item), "notified_count": min(len(scored), 10)}, status=201)
