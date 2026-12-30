@@ -34,3 +34,22 @@ class BluuSearchTests(SimpleTestCase):
                                category_id=None, listing_type="product", business_id=1)
         products, _ = filter_repair_results(search_terms("someone who can fix my phone"), [item], [])
         self.assertEqual(products, [item])
+
+    def test_natural_problem_intents(self):
+        from .bluu_search import query_terms
+        self.assertEqual(query_terms("my phone battery dies quickly"), {"phone", "battery", "repair"})
+        self.assertEqual(query_terms("cracked phone display"), {"phone", "screen", "repair"})
+        self.assertEqual(query_terms("repIar my mobile"), {"repair", "phone"})
+        self.assertNotIn("repair", query_terms("phone charger"))
+        self.assertIn("replace", query_terms("phone battery eplacement"))
+
+    def test_food_intent(self):
+        from decimal import Decimal
+        from .bluu_search import query_terms, food_preferences
+        self.assertIn("food", query_terms("I'm hungry"))
+        self.assertIn("food", query_terms("I need affordable food"))
+        prefs = food_preferences("food in portions under ₦2,000")
+        self.assertEqual(prefs["budget"], Decimal("2000"))
+        self.assertTrue(prefs["portion"])
+        self.assertTrue(food_preferences("affordable lunch")["affordable"])
+        self.assertIsNone(food_preferences("phone repair"))

@@ -9,7 +9,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import BluuRequest, BluuInvitation, BluuUpdate, BusinessProfile, Notification, UserProfile
-from .bluu_search import search_terms
+from .bluu_search import search_terms, query_terms
 
 
 def request_data(item):
@@ -55,7 +55,7 @@ class BluuRequestsView(APIView):
             fingerprint=fingerprint, status="searching", expires_at__gt=timezone.now()).first()
         if existing:
             return Response({**request_data(existing), "notified_count": existing.invitations.count()})
-        terms = search_terms(description)
+        terms = query_terms(description)
         businesses = BusinessProfile.objects.filter(school_id=profile.school_id, is_suspended=False,
             user__is_active=True).select_related("category", "user").prefetch_related("products__category")
         scored = []

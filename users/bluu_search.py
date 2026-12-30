@@ -4,10 +4,15 @@ STOP_WORDS = set("a an the i me my need want looking for someone who can is are 
 SYNONYMS = {
     "replacement": "replace", "replacements": "replace", "replacing": "replace",
     "replaced": "replace", "eplacement": "replace",
-    "fix": "repair", "fixes": "repair", "repairs": "repair", "repairing": "repair",
+    "repiar": "repair", "reapir": "repair", "fix": "repair", "fixes": "repair", "repairs": "repair", "repairing": "repair",
     "phones": "phone", "mobiles": "phone", "mobile": "phone",
     "laptops": "laptop", "computers": "computer", "delivery": "deliver",
-    "delivers": "deliver", "delivering": "deliver", "screens": "screen",
+    "delivers": "deliver", "delivering": "deliver", "screens": "screen", "display": "screen", "displays": "screen",
+    "notebook": "laptop", "notebooks": "laptop", "laptops": "laptop",
+    "handset": "phone", "handsets": "phone", "smartphone": "phone",
+    "meals": "food", "meal": "food", "lunch": "food", "dinner": "food", "breakfast": "food",
+    "dishes": "food", "dish": "food", "portion": "portion", "portions": "portion",
+    "batteries": "battery", "repairer": "repair", "mending": "repair", "mend": "repair",
 }
 
 
@@ -46,7 +51,7 @@ def business_fields():
     ]
 
 
-REPAIR_SUBJECTS = {"phone", "laptop", "computer", "tablet", "tv", "screen"}
+REPAIR_SUBJECTS = {"phone", "laptop", "computer", "tablet", "tv", "screen", "battery"}
 
 
 def repair_matches(terms, text):
@@ -71,3 +76,70 @@ def filter_repair_results(terms, products, businesses):
         if b.pk in service_businesses or repair_matches(terms, " ".join([b.name, b.description or "", b.category.name if b.category_id else ""])):
             matched_businesses.append(b)
     return services, matched_businesses
+
+
+def query_terms(query):
+    """Interpret common problem descriptions while keeping the original subjects."""
+    from difflib import get_close_matches
+    vocabulary = set(SYNONYMS) | set(SYNONYMS.values()) | REPAIR_SUBJECTS | {
+        "charger", "charging", "repair", "replace", "battery", "screen", "phone"
+    }
+    raw = re.findall(r"[a-z0-9]+", query.lower()[:500])
+    corrected = []
+    for word in raw:
+        if word not in vocabulary and len(word) >= 5:
+            match = get_close_matches(word, sorted(vocabulary), n=1, cutoff=0.88)
+            if match:
+                word = match[0]
+        corrected.append(word)
+    text = " ".join(corrected)
+    terms = search_terms(text)
+    if any(w in corrected for w in ("hungry", "starving", "famished")):
+        terms -= {"hungry", "starving", "famished", "im", "i'm"}
+        terms.add("food")
+    if "food" in terms:
+        terms -= {"affordable", "budget", "inexpensive", "low", "cost", "portion", "portions", "servings", "serving"}
+    problems = {"cracked", "crack", "broken", "breaks", "faulty", "damaged", "damage"}
+    if terms & problems and terms & REPAIR_SUBJECTS:
+        terms -= problems
+        terms.add("repair")
+    if "battery" in terms and any(w in corrected for w in ("drains", "draining", "dies", "dead", "swollen", "weak")):
+        terms -= {"drains", "draining", "dies", "dead", "swollen", "weak", "quickly", "fast"}
+        terms.add("repair")
+    return terms
+
+
+def food_preferences(query):
+    raw = query.lower()[:500]
+    words = set(re.findall(r"[a-z]+", raw))
+    food = bool(words & {"food", "hungry", "starving", "famished", "meal", "meals", "lunch", "dinner", "breakfast", "rice", "soup", "noodles"})
+    if not food:
+        return None
+    budget = None
+    match = re.search(r"(?:under|below|less than|up to|maximum|max|for)\s*(?:₦|gh₵|ghs|ngn|naira|cedis|n)?\s*(\d[\d,]*(?:\.\d+)?)", raw)
+    if match:
+        from decimal import Decimal
+        budget = Decimal(match.group(1).replace(",", ""))
+    return {"budget": budget, "affordable": bool(words & {"affordable", "cheap", "cheapest", "budget", "inexpensive"}),
+            "portion": bool(words & {"portion", "portions", "serving", "servings"})}
+
+
+def apply_food_preferences(query, products, businesses):
+    prefs = food_preferences(query)
+    if not prefs:
+        return products, businesses
+    products = list(products)
+    budget = prefs["budget"]
+    if budget is not None:
+        products = [p for p in products if p.price is not None and p.price <= budget]
+    if prefs["portion"]:
+        def has_portion(p):
+            words = set(re.findall(r"[a-z]+", " ".join([p.name, p.description or ""]).lower()))
+            return bool(words & {"portion", "portions", "serving", "servings", "plate", "plates", "bowl", "bowls"})
+        products = [p for p in products if has_portion(p)]
+    if prefs["affordable"]:
+        products.sort(key=lambda p: (p.price is None, p.price if p.price is not None else 0))
+    if budget is not None or prefs["portion"]:
+        ids = {p.business_id for p in products}
+        businesses = [b for b in businesses if b.pk in ids]
+    return products, businesses
