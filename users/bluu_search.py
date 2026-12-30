@@ -62,7 +62,8 @@ def filter_repair_results(terms, products, businesses):
     services = []
     for p in products:
         category = p.category.name if p.category_id else ""
-        if p.listing_type == "service" and repair_matches(terms, " ".join([p.name, p.description or "", category])):
+        explicit_service = repair_matches(terms, p.name)
+        if (p.listing_type == "service" or explicit_service) and repair_matches(terms, " ".join([p.name, p.description or "", category])):
             services.append(p)
     service_businesses = {p.business_id for p in services}
     matched_businesses = []

@@ -26,3 +26,11 @@ class BluuSearchTests(SimpleTestCase):
         self.assertTrue(repair_matches(terms, "Phone battery eplacement"))
         self.assertFalse(repair_matches(terms, "Phone battery charger"))
         self.assertFalse(repair_matches(terms, "Laptop battery replacement"))
+
+    def test_explicit_repair_title_when_listing_type_is_product(self):
+        from types import SimpleNamespace
+        from .bluu_search import filter_repair_results
+        item = SimpleNamespace(name="Phone battery replacement", description="",
+                               category_id=None, listing_type="product", business_id=1)
+        products, _ = filter_repair_results(search_terms("someone who can fix my phone"), [item], [])
+        self.assertEqual(products, [item])
